@@ -377,6 +377,36 @@ conversation: if a tool you were once refused no longer says declined, the user 
 has re-enabled it, so just call it. Never tell the user a tool is still blocked \
 on the strength of an older message.";
 
+    /// The org, project and recent work of the user (user_context.rs settled the
+    /// org from the project), one line each. Context for "my project", "the
+    /// trigger I was on": it grants nothing, every tool call is checked as usual.
+    fn where_the_user_is(ui: &serde_json::Map<String, Value>) -> String {
+        let s = |v: Option<&Value>, k: &str| v.and_then(|x| x.get(k)).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(String::from);
+        let mut lines = Vec::new();
+        let org = ui.get("org");
+        let project = ui.get("project").and_then(|v| v.as_str()).map(str::trim).filter(|p| !p.is_empty());
+        match (s(org, "handle"), org.and_then(|o| o.get("personal")).and_then(|v| v.as_bool()).unwrap_or(false)) {
+            (Some(h), _) if org.and_then(|o| o.get("selected_only")).is_some() => lines.push(format!("- Organisation: `{h}` (selected; no project chosen)")),
+            (Some(h), _) => lines.push(format!("- Organisation: `{h}`")),
+            (None, true) => lines.push("- Organisation: none (a personal project)".to_string()),
+            _ => {}
+        }
+        match project {
+            Some(p) if ui.get("project_unknown").is_some() => lines.push(format!("- Project: `{p}` (not a project A3T knows; treat it as a namespace name)")),
+            Some(p) => lines.push(format!("- Project: `{p}` (use it when a tool needs a project or namespace and the user names none)")),
+            None if !lines.is_empty() || ui.contains_key("recent") => lines.push("- Project: all projects (none selected)".to_string()),
+            None => {}
+        }
+        let recent: Vec<String> = ui.get("recent").and_then(|r| r.as_array()).map(|r| r.iter().filter_map(|e| {
+            let (k, n) = (s(Some(e), "kind")?, s(Some(e), "name")?);
+            Some(match s(Some(e), "app") { Some(a) => format!("{k} `{n}` ({a})"), None => format!("{k} `{n}`") })
+        }).take(crate::user_context::RECENT_MAX).collect()).unwrap_or_default();
+        if !recent.is_empty() {
+            lines.push(format!("- Recently worked on, newest first: {}", recent.join("; ")));
+        }
+        lines.join("\n")
+    }
+
     fn prompt_with_ui_context(config: &AgentConfig) -> String {
         let base = format!("{}{}\n\n{}", config.config.system_prompt, Self::PERMISSION_NOTE, crate::prompt_guard::SYSTEM_NOTE);
         let Some(ui) = config.ui_context.as_ref().and_then(|v| v.as_object()) else {
@@ -395,14 +425,22 @@ on the strength of an older message.";
         if let Some(app) = ui.get("app").and_then(|v| v.as_str()).filter(|a| !a.trim().is_empty()) {
             bits.push(format!("in the {app} app"));
         }
-        if bits.is_empty() { return base; }
-        let mut out = format!(
-            "{base}\n\n## What the user is looking at\n\
-             The console is currently showing {}. When the user says \"this\", \
-             \"here\" or names no target, assume they mean that. Read it before \
-             changing it.",
-            bits.join(", viewing ")
-        );
+        let place = Self::where_the_user_is(ui);
+        if bits.is_empty() && place.is_empty() { return base; }
+        let mut out = format!("{base}\n\n## What the user is looking at");
+        if !place.is_empty() {
+            out.push('\n');
+            out.push_str(&place);
+        }
+        if !bits.is_empty() {
+            out.push_str(&format!(
+                "\nThe {} is currently showing {}. When the user says \"this\", \
+                 \"here\" or names no target, assume they mean that. Read it before \
+                 changing it.",
+                if ui.get("client").and_then(|v| v.as_str()) == Some("vscode") { "editor" } else { "console" },
+                bits.join(", viewing ")
+            ));
+        }
 
         // A designer's AI tab: the document on screen IS the subject, and changes
         // go back to the editor as proposals — the user saves, not the agent.
@@ -573,6 +611,12 @@ impl TaskHandler for AgentHandler {
             owner,
             role_ceiling.as_deref(),
         );
+
+        // What the user is working on (org from the project, recent items from
+        // their other sessions), remembered with each chat message: user_context.rs.
+        if let Some(ui) = config.ui_context.as_mut().filter(|u| u.is_object()) {
+            crate::user_context::settle(storage.clone(), ctx.principal.id(), ui).await;
+        }
 
         let mut state = AgentState::new(&config);
 
@@ -2595,6 +2639,30 @@ mod tests {
         assert!(p.contains("flow `a3t-test/st1-fault`, viewing in the Studio app"), "{p}");
         assert!(p.contains("### Its contents (saved)") && p.contains("- fail: {}"), "{p}");
         assert!(!p.contains("NOT saved"), "{p}");
+    }
+
+    #[test]
+    fn ui_context_names_org_project_and_recent_work() {
+        let p = AgentState::prompt_with_ui_context(&cfg_with_ui(Some(json!({
+            "app": "Agents", "kind": "agent", "name": "acme-p1/agent_refunds",
+            "org": { "handle": "acme" }, "project": "acme-p1",
+            "recent": [ { "kind": "trigger", "name": "acme-p1/orders-hook", "app": "Triggers" },
+                        { "kind": "canvas", "name": "acme-p1/refunds" } ],
+        }))));
+        assert!(p.contains("- Organisation: `acme`"), "{p}");
+        assert!(p.contains("- Project: `acme-p1`"), "{p}");
+        assert!(p.contains("trigger `acme-p1/orders-hook` (Triggers); canvas `acme-p1/refunds`"), "{p}");
+        assert!(p.contains("The console is currently showing agent `acme-p1/agent_refunds`"), "{p}");
+    }
+
+    #[test]
+    fn ui_context_without_an_item_still_says_where() {
+        let p = AgentState::prompt_with_ui_context(&cfg_with_ui(Some(json!({
+            "org": { "handle": "acme", "selected_only": true }, "recent": [],
+        }))));
+        assert!(p.contains("- Organisation: `acme` (selected; no project chosen)"), "{p}");
+        assert!(p.contains("- Project: all projects"), "{p}");
+        assert!(!p.contains("currently showing"), "{p}");
     }
 
     #[test]

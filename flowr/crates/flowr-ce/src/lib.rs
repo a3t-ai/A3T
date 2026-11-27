@@ -27,6 +27,7 @@ pub mod token_stream;
 pub mod mcp_stream;
 pub mod canvas;
 pub mod ops;
+pub mod user_context;
 /// Files: browse a storage resource (s3, minio, gcs, azure, ftp).
 pub mod storage_browse;
 mod engine_worker;

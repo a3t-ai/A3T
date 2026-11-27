@@ -35,7 +35,7 @@
   import {
     artifactFor, openChatArtifact, setArtifactRevision, paneMessageFor, takePaneMessage, type ChatArtifact,
   } from '$lib/stores/chatArtifact.svelte.ts';
-  import { activeUiContext, redactSecrets, restoreSecrets, getActiveItem } from '$lib/stores/activeItem.svelte.ts';
+  import { activeUiContext, chatContext, redactSecrets, restoreSecrets, getActiveItem } from '$lib/stores/activeItem.svelte.ts';
 
   /// Docked: the Chat face of the shell's middle stack, beside whatever Details
   /// shows. Its conversation is the shell's (layout store), not the URL's, so
@@ -273,7 +273,9 @@
         const text = (last?.parts ?? [])
           .filter((p: any) => p.type === 'text').map((p: any) => p.text).join('');
         const a = agents.find(x => x.id === selectedAgent);
-        const ui = openArtifact
+        // Every turn says where the person is (org, project, recent work), and
+        // what is open: the artifact here, or the app's active item.
+        const ui = chatContext(openArtifact
           ? {
               kind: openArtifact.kind,
               name: `${openArtifact.namespace}/${openArtifact.name}`,
@@ -292,7 +294,7 @@
             }
           // Beside an app (the Chat face), the app's active item: its app,
           // the item, and its config as edited, unsaved changes included.
-          : docked ? activeUiContext() : undefined;
+          : docked ? activeUiContext() : undefined);
         return {
           body: {
             message: text,
