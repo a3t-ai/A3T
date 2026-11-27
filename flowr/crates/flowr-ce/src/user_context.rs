@@ -87,7 +87,10 @@ pub async fn settle(storage: std::sync::Arc<dyn flowr_storage::StorageBackend>, 
     } else if let Some(org) = obj.get_mut("org").and_then(|o| o.as_object_mut()) {
         org.insert("selected_only".into(), json!(true));
     }
-    let org = obj.get("org").and_then(|o| o.get("handle")).and_then(|h| h.as_str()).unwrap_or_default().to_string();
+    // Only an org settled from the project is kept; a choice the browser made
+    // alone stays a hint for this turn's prompt.
+    let org = obj.get("org").filter(|o| o.get("selected_only").is_none())
+        .and_then(|o| o.get("handle")).and_then(|h| h.as_str()).unwrap_or_default().to_string();
 
     let resource = crate::agent_space::org_adb(&org);
     let ep = match resolve_adb(storage.as_ref(), &resource).await {
