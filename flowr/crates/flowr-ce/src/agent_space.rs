@@ -397,19 +397,25 @@ async fn list_branches(State(s): St, p: P, Path(id): Path<String>) -> Response {
 async fn create_branch(State(s): St, p: P, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     both(async {
         let principal = who(p);
-        let (_, sp) = agent_space(s.as_ref(), &principal, &id, true).await?;
-        allowed(&principal, flowr_policy::actions::MEMORY_BRANCH, &id).await?;
         let name = b.get("name").and_then(|v| v.as_str()).ok_or_else(|| err(StatusCode::BAD_REQUEST, "name is required"))?;
-        let mut body = json!({ "name": name, "created_by": principal.id() });
-        if let Some(parent) = b.get("parent").and_then(|v| v.as_str()) {
-            body["parent"] = json!(parent);
-        }
-        let r = adb(s.as_ref(), &sp, "branch_create", body).await?;
-        merge_requests::snapshot_branch_flows(s.as_ref(), &id, name).await?;
-        // A branch is a namespace of the agent's space (ADB `<ns>@<name>`), on the
-        // same infra: there's no placement step any more.
+        let r = branch_agent(s.as_ref(), &principal, &id, name, b.get("parent").and_then(|v| v.as_str())).await?;
         Ok((StatusCode::CREATED, Json(r)).into_response())
     }.await)
+}
+
+/// Branch an agent (its memory and its flows): `POST /agents/{id}/branches`, and
+/// flows through `call: registry` `agent_branch`. A branch is a namespace of the
+/// agent's space (ADB `<ns>@<name>`), on the same infra: no placement step.
+pub(crate) async fn branch_agent(s: &dyn StorageBackend, principal: &Principal, id: &str, name: &str, parent: Option<&str>) -> Result<Value, Response> {
+    let (_, sp) = agent_space(s, principal, id, true).await?;
+    allowed(principal, flowr_policy::actions::MEMORY_BRANCH, id).await?;
+    let mut body = json!({ "name": name, "created_by": principal.id() });
+    if let Some(parent) = parent {
+        body["parent"] = json!(parent);
+    }
+    let r = adb(s, &sp, "branch_create", body).await?;
+    merge_requests::snapshot_branch_flows(s, id, name).await?;
+    Ok(r)
 }
 
 async fn drop_branch(State(s): St, p: P, Path((id, name)): Path<(String, String)>) -> Response {
@@ -423,8 +429,15 @@ async fn drop_branch(State(s): St, p: P, Path((id, name)): Path<(String, String)
 /// name, in the same project, and its own space.
 fn new_agent_row(source: &Value, b: &Value, by: &str) -> Result<(String, Value), Response> {
     let spec = b.get("new_agent").unwrap_or(b);
-    let id = spec.get("id").and_then(|v| v.as_str()).map(str::to_string)
-        .unwrap_or_else(|| format!("agt-{}", &uuid::Uuid::now_v7().simple().to_string()[..12]));
+    // Its id is its name, agent_<project>_<function> (a3t/NAMING.md), from the
+    // name asked for (or the source's, with "_copy").
+    let slug = |v: &str| v.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
+        .split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_");
+    let id = spec.get("id").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| {
+        let ns = slug(&project_of(source));
+        let want = slug(spec.get("name").and_then(|v| v.as_str()).unwrap_or(&format!("{}_copy", col(source, "name"))));
+        if want.starts_with(&format!("agent_{ns}_")) { want } else { format!("agent_{ns}_{}", want.trim_start_matches("agent_")) }
+    });
     if id.contains('|') || id.contains('~') || id.contains(':') || id.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, format!("agent id {id:?}: no '|', '~' or ':'")));
     }

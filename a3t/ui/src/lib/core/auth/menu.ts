@@ -84,8 +84,9 @@ export const MENU_CONFIG: MenuGroup[] = [
  * Filter menu groups and items for the given role.
  * Removes empty groups after filtering.
  */
-/// `orgSecurity`: the user is an admin or security admin of some org, so
-/// Security is theirs too (for those orgs only; the server scopes it).
+/// `orgSecurity`: the user is an admin or security admin of some org, or owns a
+/// personal project, so
+/// Security is theirs too (for those only; the server scopes it).
 export function getMenusForRole(role: UserRole, orgSecurity = false): MenuGroup[] {
   return MENU_CONFIG
     .filter(group => group.roles.includes(role))

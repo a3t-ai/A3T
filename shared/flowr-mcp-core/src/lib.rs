@@ -25,6 +25,7 @@ pub mod ns_gate;
 pub mod flow_base;
 pub mod runs;
 pub mod vault;
+pub mod streamable;
 
 pub use protocol::{
     CallToolParams, CallToolResult, ClientCapabilities, ClientInfo,

@@ -429,13 +429,13 @@ async function loadAll(source: string): Promise<AppItem[]> {
     // security admins see only their own orgs (the server scopes what it answers).
     const { isInfosec, opensSecurity } = await import('$lib/stores/auth');
     await loadProjects();
-    if (!opensSecurity()) throw new Error("Security is for SuperAdmin, SecurityAdmin and an org's admins and security admins.");
+    if (!opensSecurity()) throw new Error("Security shows the policies of your own projects, and of the orgs whose admin or security admin you are.");
     const infosec = isInfosec();
     const { securityPolicies, orgsApi } = await import('$lib/services/api');
     const out: AppItem[] = [];
     if (infosec) out.push({ id: 'identity', label: 'Identity', sub: 'sign-in realm, every user and their platform roles', namespace: PLATFORM_GROUP });
     const [r, o] = await Promise.all([securityPolicies.list(), orgsApi.list()]);
-    if (r.status === 403) throw new Error("Security is for SuperAdmin, SecurityAdmin and an org's admins and security admins.");
+    if (r.status === 403) throw new Error("Security shows the policies of your own projects, and of the orgs whose admin or security admin you are.");
     const orgs = (o.ok ? o.data?.orgs ?? [] : []).filter((x: any) => x.can_audit);
     const viewing = getProject() ? ownerOfNamespace(getProject()) : '';
     for (const org of orgs as any[]) ORG_HANDLES.add(org.handle);

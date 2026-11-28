@@ -129,7 +129,7 @@ async fn adb_embedding_get(Query(q): Query<AdbUrlQuery>) -> impl IntoResponse {
 /// Gated like editing a resource (Admin in EE).
 async fn adb_embedding_put(principal: Option<Extension<Principal>>, Json(body): Json<Value>) -> impl IntoResponse {
     let who = caller(principal);
-    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "adb", "embedding").await {
+    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "adb", "embedding", "a3t").await {
         return resp.into_response();
     }
     let url = match adb_admin_url(body["url"].as_str().unwrap_or_default(), "embedding") {
@@ -153,7 +153,7 @@ async fn adb_cache_get(Query(q): Query<AdbUrlQuery>) -> impl IntoResponse {
 /// resource (Admin in EE).
 async fn adb_cache_put(principal: Option<Extension<Principal>>, Json(body): Json<Value>) -> impl IntoResponse {
     let who = caller(principal);
-    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "adb", "cache").await {
+    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "adb", "cache", "a3t").await {
         return resp.into_response();
     }
     let url = match adb_admin_url(body["url"].as_str().unwrap_or_default(), "cache") {
@@ -177,7 +177,7 @@ async fn platform_db_switch(
     Json(target): Json<Value>,
 ) -> impl IntoResponse {
     let who = caller(principal);
-    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "lancedb", crate::handlers::call_lancedb::platform_db_resource().rsplit('/').next().unwrap_or_default()).await {
+    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "lancedb", crate::handlers::call_lancedb::platform_db_resource().rsplit('/').next().unwrap_or_default(), "a3t").await {
         return resp.into_response();
     }
     match crate::platform_db::switch(state.storage.as_ref(), &target).await {
@@ -266,11 +266,13 @@ async fn authorize_resource_write(
     action: flowr_policy::Action,
     type_ref: &str,
     name: &str,
+    namespace: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
+    let own = !namespace.is_empty() && flowr_policy::namespace::namespace_guard().owns_personal(principal, namespace).await;
     let req = flowr_policy::ExecutionRequest {
         principal: principal.clone(),
         action,
-        resource: flowr_policy::Resource::registry(type_ref, name),
+        resource: flowr_policy::Resource::registry(type_ref, name).with_attr("own_project", own),
         context: Default::default(),
         attributes: Default::default(),
         params: serde_json::json!({}),
@@ -658,6 +660,7 @@ async fn create_resource(
         flowr_policy::actions::resource_create(),
         &body.type_ref,
         &body.name,
+        &body.namespace,
     )
     .await
     {
@@ -710,6 +713,7 @@ async fn update_resource(
         flowr_policy::actions::resource_update(),
         &type_ref,
         &name,
+        &ns,
     )
     .await
     {
@@ -758,6 +762,7 @@ async fn delete_resource(
             flowr_policy::actions::resource_delete(),
             &r.type_ref,
             &name,
+            &ns,
         )
         .await
         {
@@ -821,6 +826,7 @@ async fn delete_resource(
             flowr_policy::actions::resource_delete(),
             "workflow",
             &name,
+            &ns,
         )
         .await
         {

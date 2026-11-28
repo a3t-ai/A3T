@@ -1,0 +1,14 @@
+document:
+  dsl: 1.0.3
+  namespace: a3t-onboarding
+  name: flow_a3t_onboarding_refund
+  version: 1.0.0
+  title: Refund policy
+  metadata:
+    description: >
+      A procedure of the procedures agent: the shop's refund steps, the same every
+      time, with no LLM.
+do:
+- answer:
+    set:
+      answer: 'Refunds: (1) items can be returned within 30 days of delivery, unworn; (2) start the return at shop.example/returns with your order number; (3) the refund reaches your card 5 working days after we receive the parcel. (Answered by the refund procedure, no LLM.)'

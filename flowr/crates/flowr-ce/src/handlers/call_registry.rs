@@ -661,6 +661,43 @@ impl TaskHandler for RegistryHandler {
                     .map(TaskResult::new)
                     .map_err(|e| RuntimeError::task_failed(&task.name, e))
             }
+            // Reload the policy set everywhere (after a change the gate can't see,
+            // such as a new agent that inherits its parent's policy). Harmless to repeat.
+            "policies_reload" => {
+                if let Some(g) = crate::policy_gate::get() { g.changed().await; }
+                Ok(TaskResult::new(json!({ "reloaded": true })))
+            }
+            // An agent's own policy (a kind: a3t/policy file), saved as through
+            // PUT /agents/{id}/policy: who may change it, compiled first, reloaded.
+            "agent_policy" => {
+                let store = storage(ctx)?;
+                let r = crate::agent_space::security::save_policy(store.as_ref(), &ctx.principal, &s("agent_id"), &s("policy"), None).await;
+                let (saved, resp) = match r { Ok(x) => (true, x), Err(x) => (false, x) };
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                if saved && status.is_success() {
+                    Ok(TaskResult::new(v))
+                } else {
+                    let why = v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string());
+                    Err(RuntimeError::task_failed(&task.name, format!("the agent's policy was not saved: {why}")))
+                }
+            }
+            // Branch an agent (POST /agents/{id}/branches), from a flow.
+            "agent_branch" => {
+                let store = storage(ctx)?;
+                let parent = with.get("parent").and_then(|v| v.as_str());
+                match crate::agent_space::branch_agent(store.as_ref(), &ctx.principal, &s("agent_id"), &s("name"), parent).await {
+                    Ok(v) => Ok(TaskResult::new(v)),
+                    Err(resp) => {
+                        let status = resp.status();
+                        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                        let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                        let why = v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string());
+                        Err(RuntimeError::task_failed(&task.name, format!("the branch was not made: {why}")))
+                    }
+                }
+            }
             "seed" => {
                 let store = storage(ctx)?;
                 seed_project(store.as_ref(), &ctx.principal, &s("from"), &s("to"))

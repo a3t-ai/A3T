@@ -658,6 +658,18 @@ impl Recalled {
         keys
     }
 
+    /// The flow a procedure that matches the message well enough runs
+    /// (`flow: <namespace>/<name>` in its record), if it names one: the agent runs
+    /// it instead of answering from the procedure's steps or the LLM.
+    pub fn procedure_flow(&self) -> Option<(String, String)> {
+        let (score, p) = self.procedure.as_ref()?;
+        if *score < PROCEDURE_ANSWERS {
+            return None;
+        }
+        let (ns, name) = p.pointer("/data/flow")?.as_str()?.trim().split_once('/')?;
+        (!ns.is_empty() && !name.is_empty()).then(|| (ns.to_string(), name.to_string()))
+    }
+
     /// The answer of a procedure that matches the message well enough (F4).
     pub fn procedure_answer(&self) -> Option<String> {
         let (score, p) = self.procedure.as_ref()?;
@@ -840,6 +852,17 @@ mod tests {
         assert!(s.contains("you: Its second step raises on purpose."), "{s}");
         let only = Recalled { earlier: r.earlier.clone(), ..Default::default() };
         assert!(only.prompt_section().unwrap().starts_with("\n\n## Your earlier conversations"));
+    }
+
+    #[test]
+    fn a_matching_procedure_names_the_flow_it_runs() {
+        let p = json!({ "data": { "pattern": "where is my order", "flow": "ann-demo/flow_ann_demo_order_status" } });
+        let hit = Recalled { procedure: Some((0.8, p.clone())), ..Default::default() };
+        assert_eq!(hit.procedure_flow(), Some(("ann-demo".into(), "flow_ann_demo_order_status".into())));
+        let weak = Recalled { procedure: Some((0.3, p)), ..Default::default() };
+        assert_eq!(weak.procedure_flow(), None, "a weak match runs nothing");
+        let plain = Recalled { procedure: Some((0.9, json!({ "data": { "pattern": "x", "steps": ["a"] } }))), ..Default::default() };
+        assert_eq!(plain.procedure_flow(), None, "a procedure without a flow answers with its steps");
     }
 
     #[test]

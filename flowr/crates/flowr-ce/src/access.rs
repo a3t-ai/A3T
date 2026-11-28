@@ -349,6 +349,15 @@ impl Snapshot {
         v
     }
 
+    /// The personal projects `user` owns: their own space, whose policies they write.
+    pub fn personal_namespaces_of(&self, user: &str) -> Vec<String> {
+        let mut v: Vec<String> = self.projects.iter()
+            .filter(|(_, p)| p.owner_kind == "user" && p.owner_id == user)
+            .map(|(ns, _)| ns.clone()).collect();
+        v.sort();
+        v
+    }
+
     /// The orgs whose security `user` looks after: admin or securityadmin there.
     pub fn security_orgs_of(&self, user: &str) -> Vec<String> {
         self.orgs_of(user).into_iter()
@@ -709,6 +718,12 @@ impl NamespaceGuard for ProjectGuard {
             }
         }
         has
+    }
+
+    async fn owns_personal(&self, principal: &Principal, namespace: &str) -> bool {
+        let Some(user) = acting_user(principal) else { return false };
+        self.snapshot_for(Some(namespace)).await.projects.get(namespace)
+            .is_some_and(|p| p.owner_kind == "user" && p.owner_id == user)
     }
 
     fn is_platform(&self, namespace: &str) -> bool {

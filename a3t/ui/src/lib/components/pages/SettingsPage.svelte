@@ -289,6 +289,10 @@
   // are shown inside the category page and drilled into via `leaf`.
   let active = $state('all');
   let leaf = $state('');
+  /// Everyone reads Settings; only a SuperAdmin changes them (the server refuses
+  /// anyone else). Appearance and Runtime are this browser's own, so stay yours.
+  const PERSONAL = ['general.appearance', 'general.runtime'];
+  const readOnly = $derived(!!leaf && $currentUser?.role !== 'superadmin' && !PERSONAL.includes(leaf));
   const GROUP = $derived(navData.find(g => g.label === active));
   function selectGroup(label: string) { active = label; leaf = ''; }
   // A setting picked in the shell's Items list opens straight on its page.
@@ -369,6 +373,10 @@
       <PageBanner {...bannerFor('settings')} />
     {/if}
 
+    {#if readOnly}
+      <div class="ro-note">Read only: platform settings are changed by a SuperAdmin. You can look at them here.</div>
+    {/if}
+    <fieldset class="ro-set" disabled={readOnly}>
     {#if !leaf && active === 'all'}
       <!-- Overview: every group as a section of cards -->
       {#each navData as group}
@@ -614,10 +622,14 @@
         </div>
       </div>
     {/if}
+    </fieldset>
   </div>
 </div>
 
 <style>
+  .ro-set { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .ro-set:disabled { opacity: 0.85; }
+  .ro-note { margin: 0 0 14px; padding: 10px 14px; border-radius: 8px; background: var(--bg-subtle); color: var(--text-2); font-size: 13px; }
   .screen-header { padding: 18px 28px 12px; border-bottom: 1px solid var(--border); background: var(--bg-page); flex-shrink: 0; }
   .breadcrumb { font-size: 12px; color: var(--text-4); font-family: var(--font-mono); }
   .breadcrumb .sep { margin: 0 6px; color: var(--text-5); }

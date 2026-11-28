@@ -25,10 +25,14 @@ const HISTORY_COLUMNS: [&str; 6] = ["agent_id", "version", "action", "policy", "
 /// (or platform InfoSec) change them, not the project's writers whose agent it is.
 async fn may_change_policy(s: &dyn StorageBackend, principal: &Principal, row: &Value) -> Result<(), Response> {
     if crate::org_policy::manages_org_security(s, principal, &col(row, "org_id")).await {
-        Ok(())
-    } else {
-        Err(err(StatusCode::FORBIDDEN, "an agent's policy is changed by its org's admins or security admins"))
+        return Ok(());
     }
+    // An agent in a personal project: its owner looks after its policy (their own
+    // space; the rules apply to that agent only, under the baseline).
+    if flowr_policy::namespace::namespace_guard().owns_personal(principal, &project_of(row)).await {
+        return Ok(());
+    }
+    Err(err(StatusCode::FORBIDDEN, "an agent's policy is changed by its org's admins or security admins, or by the owner of its personal project"))
 }
 
 pub(crate) async fn history_of(s: &dyn StorageBackend, id: &str) -> Vec<Value> {
@@ -91,6 +95,38 @@ pub async fn all_policies(s: &dyn StorageBackend) -> Vec<(String, String, String
             Err(_) => continue, // the agent is gone; its policy goes with it
         };
         out.push((id, project, policy));
+    }
+    out
+}
+
+/// Policies an agent inherits: for every agent made by `inherit` (directly or
+/// through a chain), each ancestor's own policy, to be applied to that agent too.
+/// Live: the set is rebuilt from the parents' current files whenever policies
+/// load, so a change to a parent's policy reaches every agent that inherits from
+/// it. `(agent, its project, ancestor, the ancestor's policy)`.
+pub async fn inherited_policies(s: &dyn StorageBackend) -> Vec<(String, String, String, String)> {
+    let own: std::collections::HashMap<String, String> = query_platform_table(s, TABLE, None, 100_000).await.unwrap_or_default()
+        .into_iter().filter_map(|r| { let (id, p) = (col(&r, "agent_id"), col(&r, "policy")); (!id.is_empty() && !p.trim().is_empty()).then_some((id, p)) }).collect();
+    if own.is_empty() {
+        return Vec::new();
+    }
+    let parent: std::collections::HashMap<String, String> = query_platform_table(s, "agent_relations", Some("relation = 'inherit'".into()), 100_000).await.unwrap_or_default()
+        .into_iter().filter_map(|r| { let (a, p) = (col(&r, "agent_id"), col(&r, "parent_id")); (!a.is_empty() && !p.is_empty()).then_some((a, p)) }).collect();
+    let mut out = Vec::new();
+    for child in parent.keys() {
+        let project = match agent_row(s, child).await {
+            Ok(row) => project_of(&row),
+            Err(_) => continue, // the agent is gone
+        };
+        let (mut at, mut seen) = (child.clone(), std::collections::HashSet::from([child.clone()]));
+        for _ in 0..8 {
+            let Some(up) = parent.get(&at).cloned() else { break };
+            if !seen.insert(up.clone()) { break; } // a loop: stop
+            if let Some(p) = own.get(&up) {
+                out.push((child.clone(), project.clone(), up.clone(), p.clone()));
+            }
+            at = up;
+        }
     }
     out
 }

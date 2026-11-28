@@ -19,7 +19,7 @@
   import { getActivePanel, navigateTo, navigateToDetail } from '$lib/stores/panels.svelte.ts';
   import { getProject, namespacesFor, allProjectNamespaces, loadProjects } from '$lib/stores/context.svelte.ts';
   import { bumpItems } from '$lib/stores/apps.svelte.ts';
-  import { isInfosec, opensSecurity, userRole } from '$lib/stores/auth';
+  import { isInfosec, opensSecurity, userRole, ownSpaces } from '$lib/stores/auth';
   import { roles, roleLabel } from '$lib/core/auth/roles.svelte.ts';
 
   type Policy = { namespace: string; name: string; cedar: string; description?: string | null; readOnly?: boolean };
@@ -33,7 +33,7 @@
   let orgSection = $state<'identity' | 'policy'>('identity');
   // Policies change only by InfoSec; an org's admins and security admins read theirs.
   const infosec = isInfosec();
-  const NO_SECURITY = "Security is for SuperAdmin, SecurityAdmin and an org's admins and security admins.";
+  const NO_SECURITY = "Security shows the policies of your own projects, and of the orgs whose admin or security admin you are.";
   let pol = $state<Policy | null>(null);
   let edition = $state<'ce' | 'ee' | null>(null);
   let denied = $state('');
@@ -96,7 +96,8 @@
   let msg = $state('');
   let busy = $state('');
   // Not changed here: the baseline (compiled in), or anyone but InfoSec.
-  const locked = $derived(!pol || !!pol.readOnly || !infosec);
+  // InfoSec changes any policy; you change those of the personal projects you own.
+  const locked = $derived(!pol || !!pol.readOnly || !(infosec || $ownSpaces.includes(pol.namespace)));
   const dirty = $derived(!!pol && !locked && pol.cedar !== saved);
   /// What a Cedar text says, roughly: how many permits and forbids, and what they name.
   const shape = $derived.by(() => {
@@ -178,7 +179,7 @@
   let nName = $state(''); let nNs = $state(projectOrNone()); let nDesc = $state('');
   let nCedar = $state('// Forbid overrides permit; deny by default.\n// Example: block one tool for everyone in this project.\nforbid(principal, action, resource)\nwhen { resource is Tool && resource has name && resource.name == "some_tool" };\n');
   let nErr = $state('');
-  async function openNew() { await ensureEdition(); if (!isInfosec()) { denied = 'Security is for SuperAdmin and SecurityAdmin.'; view = 'policy'; pol = null; return; } view = 'new'; pol = null; shown = ''; nName = ''; nErr = ''; nNs = projectOrNone(); }
+  async function openNew() { await Promise.all([ensureEdition(), loadProjects()]); if (!isInfosec() && $ownSpaces.length === 0) { denied = 'New policies are made by SuperAdmin and SecurityAdmin, or by a project owner in their own project.'; view = 'policy'; pol = null; return; } view = 'new'; pol = null; shown = ''; nName = ''; nErr = ''; nNs = isInfosec() || $ownSpaces.includes(projectOrNone()) ? projectOrNone() : ($ownSpaces[0] ?? ''); }
   async function create() {
     nErr = '';
     const r = await securityPolicies.save(nNs, nName.trim(), nCedar, nDesc || undefined);
@@ -312,7 +313,7 @@
               <label class="fld">Name<input class="mono" bind:value={nName} placeholder="no-external-llm" /></label>
               <label class="fld">Applies to<select bind:value={nNs}>
                 <option value="">Pick a project…</option>
-                {#each [...new Set([...namespacesFor('owned'), ...allProjectNamespaces()].filter((n) => n && !['default', 'a3t', 'system'].includes(n)))] as ns (ns)}<option value={ns}>Project {ns}</option>{/each}
+                {#each (infosec ? [...new Set([...namespacesFor('owned'), ...allProjectNamespaces()].filter((n) => n && !['default', 'a3t', 'system'].includes(n)))] : $ownSpaces) as ns (ns)}<option value={ns}>Project {ns}</option>{/each}
                 {#if $userRole === 'superadmin'}<option value={PLATFORM_POLICY_NS}>Everywhere — every project (platform policy)</option>{/if}
               </select></label>
               {#if nNs === PLATFORM_POLICY_NS}<div class="note warn full">A platform policy applies to every call in every project.</div>{/if}
@@ -369,7 +370,7 @@
 
           {:else if tab === 'policy'}
             <div class="card">
-              <div class="card-head"><h3>Cedar</h3><span>{pol.readOnly ? 'read only — compiled into the runtime' : locked ? 'read only — SuperAdmin and SecurityAdmin change it' : 'forbid overrides permit; anything not permitted is denied'}</span></div>
+              <div class="card-head"><h3>Cedar</h3><span>{pol.readOnly ? 'read only — compiled into the runtime' : locked ? 'read only — SuperAdmin, SecurityAdmin or the project’s owner change it' : 'forbid overrides permit; anything not permitted is denied'}</span></div>
               <textarea class="cedar" rows="20" spellcheck="false" bind:value={pol.cedar} readonly={locked}></textarea>
               {#if !locked}
                 <div class="acts">

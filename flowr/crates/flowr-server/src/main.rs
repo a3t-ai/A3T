@@ -556,6 +556,22 @@ pub(crate) async fn collect_registry_cedar_policies(
             }
         }
     }
+    // What agents inherit: each ancestor's own policy applies to the agents that
+    // inherit from it (live — rebuilt on every load). One that no longer compiles
+    // for the child closes the child, as its own policy would.
+    #[cfg(feature = "ee")]
+    for (id, project, parent, yaml) in flowr_ce::agent_space::security::inherited_policies(storage.as_ref()).await {
+        match a3t_security::policy_files::compile_agent_policy(&project, &id, &yaml) {
+            Ok(c) => out.push(("a3t".to_string(), format!("agent-{id}-from-{parent}"), c.cedar)),
+            Err(e) => {
+                let why = format!("Agent {id} inherits {parent}'s policy, which no longer compiles for it, so the agent is stopped until it is fixed (Security › {parent} › Security). {e}");
+                out.push(("a3t".to_string(), format!("agent-{id}-from-{parent}-broken"),
+                    flowr_ce::policy_health::closing_agent_statement(&format!("agent.{id}.from.{parent}.broken"), &id, &why)));
+                broken.push(flowr_ce::policy_health::Broken { kind: "agent".into(), owner: id.clone(), org: None,
+                    errors: vec![e], closed: vec![format!("agent {id}")], since: now.clone() });
+            }
+        }
+    }
     // Each org's files, kept in A3T: placed in the policy set of every project
     // they apply to, never outside the org. They were checked when saved; a set
     // that no longer compiles (the catalogue changed) closes the org's projects.
@@ -925,7 +941,8 @@ fn is_infosec(principal: Option<&flowr_policy::Principal>) -> bool {
 /// (`type_ref == "cedar"`) with their source, so the UI has a first-class
 /// Policies view instead of the generic resource form. SuperAdmin and
 /// SecurityAdmin see every policy; an org's admins and security admins see
-/// those of the org's projects (reading them; changing them stays InfoSec's).
+/// those of the org's projects (reading them; changing them stays InfoSec's); a
+/// person sees those of the personal projects they own (and may change them).
 async fn policies_list_handler(
     Extension(state): Extension<PolicyAdminState>,
     principal: Option<Extension<flowr_policy::Principal>>,
@@ -938,12 +955,14 @@ async fn policies_list_handler(
         let user = p.and_then(flowr_policy::namespace::acting_user).map(String::from);
         let snap = flowr_ce::access::current_snapshot().await;
         let orgs = match (&user, &snap) { (Some(u), Some(s)) => s.security_orgs_of(u), _ => Vec::new() };
-        if orgs.is_empty() {
+        // Their own space too: the personal projects they own (whose policies they write).
+        let own = match (&user, &snap) { (Some(u), Some(s)) => s.personal_namespaces_of(u), _ => Vec::new() };
+        if orgs.is_empty() && own.is_empty() {
             return (axum::http::StatusCode::FORBIDDEN,
-                axum::Json(serde_json::json!({ "error": "SuperAdmin, SecurityAdmin or an org's admin or security admin role required" }))).into_response();
+                axum::Json(serde_json::json!({ "error": "Security shows the policies of your own projects, and of the orgs whose admin or security admin you are." }))).into_response();
         }
-        let snap = snap.expect("orgs come from the snapshot");
-        Some(orgs.iter().flat_map(|h| snap.org_namespaces(h)).collect())
+        let snap = snap.expect("orgs and projects come from the snapshot");
+        Some(orgs.iter().flat_map(|h| snap.org_namespaces(h)).chain(own).collect())
     };
     let mut policies = Vec::new();
     for (ns, name, _) in collect_registry_cedar_policies(&state.storage).await {

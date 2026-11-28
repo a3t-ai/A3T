@@ -211,6 +211,7 @@ export function signOut() {
 function clearLocal() {
   sessionStore.set(null);
   orgSecurity.set([]);
+  ownSpaces.set([]);
   api.clearTokens();
   if (typeof window !== 'undefined') {
     localStorage.removeItem(STORAGE_KEY);
@@ -357,10 +358,13 @@ import { getMenusForRole } from '$lib/core/auth/menu';
 /// The orgs whose security you look after (admin or securityadmin there): they
 /// open Security for those orgs. Set when the projects and orgs load.
 export const orgSecurity = writable<string[]>([]);
+/// The personal projects you own: Security shows their policies, which you may
+/// change (their rules apply to that project only). Set when the projects load.
+export const ownSpaces = writable<string[]>([]);
 
 /** Reactive store: sidebar menu groups filtered for the current user's role */
-export const menuGroups = derived([userRole, orgSecurity], ([$role, $orgs]) =>
-  $role ? getMenusForRole($role, $orgs.length > 0) : []
+export const menuGroups = derived([userRole, orgSecurity, ownSpaces], ([$role, $orgs, $own]) =>
+  $role ? getMenusForRole($role, $orgs.length > 0 || $own.length > 0) : []
 );
 
 /// SuperAdmin or SecurityAdmin: who may see Security and the Decision log (the
@@ -373,5 +377,5 @@ export function isInfosec(): boolean {
 /// Who opens Security: InfoSec (every org), or an org's admin or security admin
 /// (their orgs only).
 export function opensSecurity(): boolean {
-  return isInfosec() || get(orgSecurity).length > 0;
+  return isInfosec() || get(orgSecurity).length > 0 || get(ownSpaces).length > 0;
 }

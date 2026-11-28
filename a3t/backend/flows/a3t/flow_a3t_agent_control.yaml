@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.5.3'
+  version: '1.5.4'
   title: Agent control
   metadata:
     description: >
@@ -234,6 +234,15 @@ do:
             created_at: '${ $context._now }'
             updated_at: '${ $context._now }'
         _resource: a3t/db_a3t_platform
+  # An agent made by inherit is held to its parent's policy from its first call
+  # (agent policies are compiled with what each agent inherits): reload them now.
+  - create_inherit_policies:
+      if: '${ $context._rel == "inherit" }'
+      call: registry
+      with:
+        operation: policies_reload
+      export:
+        as: '${ $context }'
   - create_event:
       call: lancedb
       with:

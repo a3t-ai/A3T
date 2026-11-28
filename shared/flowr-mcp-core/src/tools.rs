@@ -1431,8 +1431,21 @@ pub async fn dispatch_tool_call(
         "list_resources" => list_resources(storage, principal, &args).await,
         "get_resource" => get_resource(storage, &args).await,
         "list_mcp_tools" => list_mcp_tools(storage, &args).await,
-        "create_resource" => create_resource(storage, &args).await,
-        "delete_resource" => delete_resource(storage, &args).await,
+        "create_resource" => {
+            let a = args.clone();
+            if a.get("type_ref").or_else(|| a.get("type")).and_then(|v| v.as_str()) == Some("cedar") {
+                if let Err(why) = policy_write(principal, flowr_policy::actions::resource_create(), &a).await { return CallToolResult::error(why); }
+            }
+            create_resource(storage, &args).await
+        }
+        "delete_resource" => {
+            let a = args.clone();
+            let (ns, n) = (a.get("namespace").and_then(|v| v.as_str()).unwrap_or("default"), a.get("name").and_then(|v| v.as_str()).unwrap_or_default());
+            if storage.resources().get(ns, n).await.is_ok_and(|r| r.type_ref == "cedar") {
+                if let Err(why) = policy_write(principal, flowr_policy::actions::resource_delete(), &a).await { return CallToolResult::error(why); }
+            }
+            delete_resource(storage, &args).await
+        }
         "list_resource_types" => list_resource_types(storage, &args).await,
 
         // Triggers
@@ -2501,12 +2514,19 @@ pub fn with_adb_auth(req: reqwest::RequestBuilder, url: &str) -> reqwest::Reques
 }
 
 /// `tools/list` on a remote MCP server: the tool names, or why they couldn't be read.
-async fn remote_tool_names(url: &str) -> Result<Vec<String>, String> {
-    let endpoint = mcp_message_url(url);
+async fn remote_tool_names(url: &str, streamable: bool) -> Result<Vec<String>, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
+    if streamable {
+        let body = crate::streamable::request(&client, url, "tools/list", json!({}), &|r| r).await?;
+        if let Some(err) = body.get("error") { return Err(format!("{url}: {err}")); }
+        return Ok(body.pointer("/result/tools").and_then(|t| t.as_array())
+            .map(|tools| tools.iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from)).collect())
+            .unwrap_or_default());
+    }
+    let endpoint = mcp_message_url(url);
     let resp = with_adb_auth(client.post(&endpoint), &endpoint)
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
         .send()
@@ -2590,11 +2610,12 @@ async fn list_mcp_tools(storage: &dyn StorageBackend, args: &Value) -> CallToolR
         // list that reads as "this server has no tools".
         let server = format!("{}/{}", namespace, name);
         let transport = resource.config.get("transport").and_then(|v| v.as_str()).unwrap_or("remote");
-        match remote_tool_names(url).await {
+        let streamable = crate::streamable::wants(&resource.config);
+        match remote_tool_names(url, streamable).await {
             Ok(names) => CallToolResult::json(json!({
                 "server": server,
                 "transport": transport,
-                "endpoint": mcp_message_url(url),
+                "endpoint": if streamable { url.to_string() } else { mcp_message_url(url) },
                 "tools": names,
             })),
             Err(e) => CallToolResult::json(json!({
@@ -2802,6 +2823,27 @@ async fn get_trigger(storage: &dyn StorageBackend, args: &Value) -> CallToolResu
         Ok(Some(trigger)) => CallToolResult::json(redact_trigger(trigger)),
         Ok(None) => CallToolResult::error(format!("Trigger '{}' not found", id)),
         Err(e) => CallToolResult::error(format!("Failed to get trigger: {}", e)),
+    }
+}
+
+/// A Cedar policy is written only by InfoSec, or by the owner of a personal
+/// project in that project — the same rule (baseline/policies-are-infosecs) as
+/// the console's resource API, asked of the policy hook with the same facts.
+async fn policy_write(principal: &flowr_policy::Principal, action: flowr_policy::Action, args: &Value) -> Result<(), String> {
+    let ns = args.get("namespace").and_then(|v| v.as_str()).unwrap_or("default");
+    let name = args.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+    let own = flowr_policy::namespace::namespace_guard().owns_personal(principal, ns).await;
+    let req = flowr_policy::ExecutionRequest {
+        principal: principal.clone(),
+        action,
+        resource: flowr_policy::Resource::registry("cedar", name).with_attr("own_project", own),
+        context: Default::default(),
+        attributes: Default::default(),
+        params: json!({}),
+    };
+    match flowr_policy::policy_hook().check(&req).await.non_interactive() {
+        flowr_policy::PolicyDecision::Deny { reason, .. } => Err(format!("Not allowed: {reason}")),
+        _ => Ok(()),
     }
 }
 

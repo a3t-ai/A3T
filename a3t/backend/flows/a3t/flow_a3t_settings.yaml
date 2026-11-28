@@ -2,9 +2,10 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_settings
-  version: 1.0.2
+  version: 1.1.0
   title: Settings
-# Key/value platform settings, org-scoped. Each action is a single lancedb
+# Key/value platform settings, org-scoped. Anyone signed in reads them; only a
+# SuperAdmin changes them (they set up the platform for everyone). Each action is a single lancedb
 # step (the runtime replaces context on every `call`, so multi-step upserts
 # lose `.input`). The UI performs an upsert as delete-then-set (two calls).
 # Request/response for the dash: a run that is interrupted is retried by the
@@ -23,11 +24,21 @@ do:
         when: ${ .input.action == "get" }
         then: get
     - case:
+        when: ${ (.input.action == "set" or .input.action == "delete") and ((($context._principal // {}).roles // []) | index("SuperAdmin") == null) }
+        then: read-only
+    - case:
         when: ${ .input.action == "set" }
         then: set
     - case:
         when: ${ .input.action == "delete" }
         then: delete
+- read-only:
+    raise:
+      error:
+        type: https://a3t.io/errors/authorization
+        status: 403
+        title: Settings are read only
+        detail: Platform settings are changed by a SuperAdmin; you can read them.
 - list:
     call: lancedb
     with:

@@ -220,6 +220,10 @@
               "type": "EntityOrCommon",
               "name": "String",
               "required": false
+            },
+            "own_project": {
+              "type": "Boolean",
+              "required": false
             }
           }
         }
