@@ -67,6 +67,6 @@ kept (no backward compatibility): callers move in the same step.
 | `a3t/<canvas>` (e.g. `prod-ha`) | `a3t/cnv_a3t_<canvas>` (e.g. `cnv_a3t_prod_ha`) |
 | `a3t-test/qwen` | `a3t-test/llm_a3t_test_qwen` |
 | `a3t-test/open-router-a3t-test` | `a3t-test/sec_a3t_test_openrouter` |
-| `qa-operator-support/no-flow-deletes` | `qa-operator-support/pol_qa_operator_support_no_flow_deletes` |
+| `qa-operator-support/no-flow-deletes`, `sriram-uxaudit/ux-audit-agent-canvas`, `sriram-uxaudit/ux-triage-canvas` | not moved: personal projects only their owners may change |
 | agents `agt-…` | `agent_<namespace>_<function>` |
 | triggers (UUID id) | id = `trg_<namespace>_<function>` |

@@ -3,7 +3,7 @@ document:
   namespace: a3t-onboarding
   name: flow_a3t_onboarding_broken
   version: 1.0.1
-  title: Fix me: order total
+  title: "Fix me: order total"
   metadata:
     description: >
       This flow has a bug on purpose. Run it with { "order": { "items": [2, 3] } }:

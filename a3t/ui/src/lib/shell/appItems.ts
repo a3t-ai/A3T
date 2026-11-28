@@ -90,6 +90,13 @@ const named = (r: any): AppItem => ({
 /// failure rather than rendering an empty list that looks like "nothing here".
 /// `document.namespace` from a CNCF workflow's YAML, without a YAML parser: the
 /// first `namespace:` inside the top-level `document:` block.
+/// `document.title` of a definition held as text.
+function specTitle(yaml: unknown): string | undefined {
+  if (typeof yaml !== 'string') return undefined;
+  const doc = yaml.split(/\n(?=\S)/).find((block) => block.startsWith('document:'));
+  return doc?.match(/^\s+title:\s*['"]?(.+?)['"]?\s*$/m)?.[1];
+}
+
 function specNamespace(yaml: unknown): string | undefined {
   if (typeof yaml !== 'string') return undefined;
   const doc = yaml.split(/\n(?=\S)/).find((block) => block.startsWith('document:'));
@@ -364,9 +371,22 @@ async function loadAll(source: string): Promise<AppItem[]> {
     // Template rows have no namespace column — it lives in the definition
     // (`document.namespace` in spec_yaml). Read it from there so templates group
     // like everything else, and show where the template came from.
-    return rows(res.data, 'templates').map((r: any) => ({
+    // A template's display name is its flow's document.title: read it from the
+    // active release (the registry rows may hold an older spec).
+    const list = rows(res.data, 'templates');
+    // Where a template's flow lives: its row, its definition, or the reference
+    // the row holds instead (`a3t/tmpl_a3t_agent`).
+    const nsOf = (r: any): string | undefined => r.namespace || specNamespace(r.spec_yaml)
+      || (typeof r.spec_yaml === 'string' && /^[\w.-]+\/[\w.-]+$/.test(r.spec_yaml.trim()) ? r.spec_yaml.trim().split('/')[0] : undefined);
+    const titles = new Map<string, string>();
+    for (const ns of new Set(list.map(nsOf).filter(Boolean))) {
+      const f = await mcpCall('list_flows', { namespace: ns });
+      if (f.ok) for (const w of rows(f.data, 'workflows', 'flows')) if (w.title) titles.set(`${ns}/${w.name}`, w.title);
+    }
+    return list.map((r: any) => ({
       ...named(r),
-      namespace: projectOf(r.namespace || specNamespace(r.spec_yaml), r.created_by),
+      label: displayName({ name: r.name, title: titles.get(`${nsOf(r)}/${r.name}`) ?? specTitle(r.spec_yaml), namespace: nsOf(r) }),
+      namespace: projectOf(nsOf(r), r.created_by),
       sub: [(r.spec_version || r.version) ? `v${r.spec_version || r.version}` : '', r.source === 'system' ? 'built-in' : r.source === 'my' ? 'yours' : r.source ?? '']
         .filter(Boolean).join(' · '),
     }));
