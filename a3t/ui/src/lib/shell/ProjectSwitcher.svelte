@@ -20,7 +20,7 @@
     const q = query.trim().toLowerCase();
     return getProjects()
       .filter((p) => (p.platform ? canSeePlatform && showPlatform : canSee(p)))
-      .filter((p) => !q || p.name.toLowerCase().includes(q));
+      .filter((p) => !q || p.name.toLowerCase().includes(q) || (p.info?.display_name ?? '').toLowerCase().includes(q));
   });
 
   function toggle() {
@@ -69,7 +69,8 @@
       <div class="ps-sep"></div>
       {#each listed as p (p.name)}
         <button class="ps-item" class:active={project === p.name} role="option" aria-selected={project === p.name} onclick={() => pick(p.name)}>
-          <span class="ps-name">{p.info?.display_name || p.name}{#if p.platform}<span class="ps-tag">platform</span>{/if}</span>
+          <span class="ps-text"><span class="ps-name">{p.info?.display_name || p.name}{#if p.platform}<span class="ps-tag">platform</span>{/if}</span>
+            {#if (p.info?.display_name || p.name) !== p.name}<span class="ps-ref">{p.name}</span>{/if}</span>
           <span class="ps-sub">{counts(p)}</span>
         </button>
       {:else}
@@ -137,7 +138,9 @@
   }
   .ps-item:hover { background: var(--bg-subtle); color: var(--text-1); }
   .ps-item.active { background: var(--spec-bg); color: var(--spec); font-weight: 550; }
+  .ps-text { display: flex; flex-direction: column; min-width: 0; }
   .ps-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ps-ref { font: 11px var(--font-mono, ui-monospace, monospace); color: var(--text-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ps-sub { font-size: 11px; color: var(--text-4); white-space: nowrap; flex: none; }
   .ps-new .ps-name { color: var(--spec); font-weight: 550; }
   .ps-sep { height: 1px; background: var(--border); margin: 5px 2px; }
