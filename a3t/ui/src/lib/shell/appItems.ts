@@ -451,6 +451,23 @@ async function loadAll(source: string): Promise<AppItem[]> {
       if (!inContext(p.namespace, 'shared')) continue;
       out.push({ id: `policy:${p.namespace}/${p.name}`, label: p.name, namespace: p.namespace, sub: p.description || 'Cedar policy' });
     }
+    // The rules of the agents in your own projects: their own, and what they inherit.
+    const { ownSpaces } = await import('$lib/stores/auth');
+    const { get } = await import('svelte/store');
+    const own = get(ownSpaces);
+    if (own.length) {
+      const { agentSpaceApi } = await import('$lib/services/api');
+      const la = await mcpCall('list_agents', {});
+      const here = (la.ok ? rows(la.data, 'agents') : []).filter((a: any) => own.includes(a.namespace) && (!getProject() || a.namespace === getProject()));
+      const secs = await Promise.all(here.map(async (a: any) => [a, await agentSpaceApi.security(a.id)] as const));
+      for (const [a, r] of secs) {
+        const p = r.ok ? r.data?.policy : null;
+        if (!p || (!p.set && !(p.inherited?.length))) continue;
+        out.push({ id: `agentpol:${a.id}`, label: `${displayName(a)} — rules`, ref: a.id, namespace: a.namespace,
+          sub: [p.rules.length ? `${p.rules.length} rule${p.rules.length === 1 ? '' : 's'} of its own` : '',
+                p.inherited?.length ? `inherits from ${p.inherited.map((x: any) => displayName({ name: x.from, namespace: a.namespace })).join(', ')}` : ''].filter(Boolean).join(' · ') });
+      }
+    }
     if (infosec) out.push({ id: 'baseline', label: 'baseline', namespace: PLATFORM_GROUP, sub: 'compiled deny-by-default guardrails · read only' });
     if (infosec) out.push({ id: 'agents:all', label: 'All agents', namespace: PLATFORM_GROUP, sub: 'every org\'s agents, by risk' });
     return out;

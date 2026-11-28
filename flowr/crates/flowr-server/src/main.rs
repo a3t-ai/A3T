@@ -1048,7 +1048,7 @@ impl flowr_ce::policy_gate::PolicyGate for ServerPolicyGate {
         let (schema_base, schema_fragments) = collect_registry_schema(&self.0.storage).await;
         a3t_security::CedarHook::validate(&named(&policies), schema_base.as_deref(), &schema_fragments)
             .map_err(|e| format!("The policy was not saved: it does not load with the others. {e}"))?;
-        Ok(serde_json::json!({ "name": c.name, "placement": c.placement, "hidden_apps": c.hidden_apps }))
+        Ok(serde_json::json!({ "name": c.name, "placement": c.placement, "hidden_apps": c.hidden_apps, "cedar": c.cedar }))
     }
 
     async fn compile_org_files(&self, org: &str, projects: &[String], files: &[(String, String)]) -> Result<serde_json::Value, Vec<String>> {

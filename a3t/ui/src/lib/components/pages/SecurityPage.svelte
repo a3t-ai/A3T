@@ -15,7 +15,8 @@
   import '$lib/components/triggers/triggers.css';
   import OrgSecurity from '$lib/components/security/OrgSecurity.svelte';
   import AgentInventory from '$lib/components/security/AgentInventory.svelte';
-  import { securityPolicies, idp, audit, getEdition, people as peopleApi, type PolicyTestBody, type AuditPeople, type AuditPerson } from '$lib/services/api';
+  import AgentSecurity from '$lib/components/agent/AgentSecurity.svelte';
+  import { securityPolicies, idp, audit, getEdition, mcpCall, people as peopleApi, type PolicyTestBody, type AuditPeople, type AuditPerson } from '$lib/services/api';
   import { getActivePanel, navigateTo, navigateToDetail } from '$lib/stores/panels.svelte.ts';
   import { getProject, namespacesFor, allProjectNamespaces, loadProjects } from '$lib/stores/context.svelte.ts';
   import { bumpItems } from '$lib/stores/apps.svelte.ts';
@@ -26,7 +27,9 @@
   const BASELINE: Policy = { namespace: 'system', name: 'baseline', cedar: '', readOnly: true,
     description: 'Deny-by-default guardrails compiled into the EE runtime. Always applies beneath every project policy; forbid overrides permit.' };
 
-  let view = $state<'policy' | 'identity' | 'org' | 'new' | 'agents' | null>(null);
+  let view = $state<'policy' | 'identity' | 'org' | 'new' | 'agents' | 'agentpol' | null>(null);
+  /// agentpol:<id> — an agent's rules (its own and what it inherits), as in its Security tab.
+  let polAgent = $state<any>(null);
   let invOrg = $state('');
   let orgH = $state('');
   let orgProject = $state('');
@@ -60,6 +63,12 @@
     if (!opensSecurity()) { denied = NO_SECURITY; view = 'policy'; pol = null; return; }
     // agents:<org id|all> — the agent inventory (GOV-10).
     if (id.startsWith('agents:')) { view = 'agents'; pol = null; invOrg = id.slice('agents:'.length); return; }
+    if (id.startsWith('agentpol:')) {
+      const aid = id.slice('agentpol:'.length); pol = null; polAgent = null; view = 'agentpol';
+      const la = await mcpCall('list_agents', {});
+      polAgent = ((la.ok ? (la.data?.agents ?? la.data ?? []) : []) as any[]).find((a) => a.id === aid) ?? { id: aid, name: aid, namespace: '', mode: '', status: '' };
+      return;
+    }
     // org:<handle>[:<tab>] — the org's identity; orgfiles:<handle> — its policy files.
     if (id.startsWith('org:') || id.startsWith('orgfiles:')) {
       const [kind, h, t, ns] = id.split(':');
@@ -427,6 +436,8 @@
   {:else if view === 'org'}
     <OrgSecurity org={orgH} section={orgSection} project={orgProject} bind:tab />
 
+  {:else if view === 'agentpol'}
+    {#if polAgent}<div class="agentpol"><AgentSecurity agent={polAgent} /></div>{:else}<p class="dim">Loading…</p>{/if}
   {:else if view === 'agents'}
     <AgentInventory org={invOrg} />
 

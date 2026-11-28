@@ -959,6 +959,10 @@ export type AgentSecurity = {
   reach: { hosts?: string[]; mcp?: string[]; llm?: string[]; memory?: string[]; subflows?: string[] } | null;
   bound_to: { model: any; mcp_servers: any; enabled_tools: any };
   policy: { set: boolean; rules: string[]; source: string | null; updated_by: string | null; can_edit: boolean;
+    /** Its rules as the Cedar the engine enforces for this agent. */
+    cedar?: string | null;
+    /** The policies of the agents it inherits from (applied to it too). */
+    inherited?: { from: string; rules: string[]; source: string; cedar: string | null }[];
     history: { version: string; action: string; by: string; at: string }[] };
   note: string;
 };

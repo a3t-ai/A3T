@@ -267,7 +267,7 @@ pub(super) async fn get_security(State(s): St, p: P, Path(id): Path<String>) -> 
     both(async {
         let principal = who(p);
         let row = agent_for(s.as_ref(), &principal, &id, false).await?;
-        let can_edit = crate::org_policy::manages_org_security(s.as_ref(), &principal, &col(&row, "org_id")).await;
+        let can_edit = may_change_policy(s.as_ref(), &principal, &row).await.is_ok();
         let history: Vec<Value> = history_of(s.as_ref(), &id).await.iter().map(|h| json!({
             "version": col(h, "version"), "action": col(h, "action"), "by": col(h, "by"), "at": col(h, "at"),
         })).collect();
@@ -289,6 +289,25 @@ pub(super) async fn get_security(State(s): St, p: P, Path(id): Path<String>) -> 
         let pol = policy_of(s.as_ref(), &id).await;
         let policy = pol.as_ref().map(|r| col(r, "policy"));
         let used = crate::budget::used_today(s.as_ref(), &id).await;
+        // What the engine enforces: each file compiled to Cedar for this agent.
+        let gate = crate::policy_gate::get();
+        let cedar_of = |yaml: String| {
+            let (gate, project, id) = (gate.clone(), project_of(&row), id.clone());
+            async move {
+                match gate {
+                    Some(g) => g.compile_agent_policy(&project, &id, &yaml).await.ok()
+                        .and_then(|v| v.get("cedar").and_then(|c| c.as_str()).map(String::from)),
+                    None => None,
+                }
+            }
+        };
+        let cedar = match &policy { Some(y) => cedar_of(y.clone()).await, None => None };
+        // What it inherits (live): each ancestor's policy, applied to this agent too.
+        let mut inherited = Vec::new();
+        for (child, _, parent, yaml) in inherited_policies(s.as_ref()).await {
+            if child != id { continue; }
+            inherited.push(json!({ "from": parent, "rules": sentences(&yaml), "source": yaml.clone(), "cedar": cedar_of(yaml).await }));
+        }
         ok(json!({
             "agent_id": id,
             "project": project_of(&row),
@@ -312,6 +331,10 @@ pub(super) async fn get_security(State(s): St, p: P, Path(id): Path<String>) -> 
                 // The file as data, for the console's rule editor.
                 "file": policy.as_deref().and_then(|y| flowr_policy::policy_file::PolicyFile::parse(y).ok()),
                 "source": policy,
+                // The same rules as the Cedar the engine enforces for this agent.
+                "cedar": cedar,
+                // Policies of the agents it inherits from (applied to it too).
+                "inherited": inherited,
                 "updated_by": pol.as_ref().map(|r| col(r, "updated_by")),
                 // Only the org's admins and security admins change it.
                 "can_edit": can_edit,

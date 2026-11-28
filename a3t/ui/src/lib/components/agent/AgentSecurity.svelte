@@ -233,6 +233,11 @@
           </ul>
         {:else}<p class="dim">No rules of its own: it may do whatever its bindings and the policies where it runs allow.</p>{/if}
         {#if expertCedar}<p class="dim">Plus expert Cedar rules (see Advanced).</p>{/if}
+        {#if prof.policy.cedar}
+          <details class="as-cedar"><summary>As Cedar — what the engine enforces</summary>
+            <p class="dim">Each rule becomes a <span class="mono">forbid</span> for this agent only. It can narrow what the baseline and the policies where it runs allow, never widen it.</p>
+            <pre class="cedar-out">{prof.policy.cedar}</pre></details>
+        {/if}
 
         {#if canEdit}
           {#if adding}
@@ -272,7 +277,20 @@
       {/if}
     </div>
 
-    {#if !canEdit}<p class="dim">Only the org's admins and security admins change these rules.</p>{/if}
+    {#if prof.policy.inherited?.length}
+      <div class="card">
+        <div class="card-head"><h3>Inherited rules</h3><span>from the agents it inherits from — they apply to it too, and follow every change there</span></div>
+        {#each prof.policy.inherited as inh (inh.from)}
+          <p class="dim">From <span class="mono">{inh.from}</span></p>
+          <ul class="rows wide">
+            {#each inh.rules as sentence, i (i)}<li><span class="val">{sentence}</span><span></span><span></span></li>{/each}
+          </ul>
+          {#if inh.cedar}<details class="as-cedar"><summary>As Cedar — enforced for this agent</summary><pre class="cedar-out">{inh.cedar}</pre></details>{/if}
+        {/each}
+      </div>
+    {/if}
+
+    {#if !canEdit}<p class="dim">Only the org's admins and security admins, or the owner of its personal project, change these rules.</p>{/if}
 
     {#if prof.policy.history?.length}
       <div class="card">
@@ -288,3 +306,9 @@
     <p class="dim">{prof.note}</p>
   {/if}
 </section>
+
+<style>
+  .as-cedar { margin-top: 12px; }
+  .as-cedar summary { cursor: pointer; font-size: 13px; color: var(--text-2); }
+  .cedar-out { margin: 8px 0 0; padding: 12px; border-radius: 8px; background: var(--bg-subtle); font: 12px/1.5 var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-x: auto; }
+</style>
