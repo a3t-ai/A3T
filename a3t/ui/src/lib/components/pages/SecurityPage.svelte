@@ -24,15 +24,15 @@
   import { isInfosec, opensSecurity, userRole, ownSpaces } from '$lib/stores/auth';
   import { roles, roleLabel } from '$lib/core/auth/roles.svelte.ts';
 
-  type Policy = { namespace: string; name: string; cedar: string; description?: string | null; readOnly?: boolean };
+  type Policy = { namespace: string; name: string; cedar: string; description?: string | null; readOnly?: boolean;
+    /** An agent's rules (agentpol:<id>): its compiled Cedar, own then inherited; changed in Policy. */
+    agentId?: string; canEdit?: boolean; inherits?: string[] };
   const BASELINE: Policy = { namespace: 'system', name: 'baseline', cedar: '', readOnly: true,
     description: 'Deny-by-default guardrails compiled into the EE runtime. Always applies beneath every project policy; forbid overrides permit.' };
 
-  let view = $state<'policy' | 'identity' | 'org' | 'new' | 'agents' | 'agentpol' | null>(null);
+  let view = $state<'policy' | 'identity' | 'org' | 'new' | 'agents' | null>(null);
   /// agentpol:<id> — an agent's rules (its own and what it inherits), as in its Security tab.
   let polAgent = $state<any>(null);
-  /// The agent's compiled Cedar: its own, then each ancestor's (live inheritance).
-  let polCedar = $state<{ label: string; cedar: string }[] | null>(null);
   let invOrg = $state('');
   let orgH = $state('');
   let orgProject = $state('');
@@ -67,16 +67,10 @@
     // agents:<org id|all> — the agent inventory (GOV-10).
     if (id.startsWith('agents:')) { view = 'agents'; pol = null; invOrg = id.slice('agents:'.length); return; }
     if (id.startsWith('agentpol:')) {
-      const aid = id.slice('agentpol:'.length); pol = null; polAgent = null; view = 'agentpol';
+      const aid = id.slice('agentpol:'.length); pol = null; polAgent = null; view = 'policy';
       const la = await mcpCall('list_agents', {});
       polAgent = ((la.ok ? (la.data?.agents ?? la.data ?? []) : []) as any[]).find((a) => a.id === aid) ?? { id: aid, name: aid, namespace: '', mode: '', status: '' };
-      polCedar = null;
-      const sp = await agentSpaceApi.security(aid);
-      const pp: any = sp.ok ? sp.data?.policy : null;
-      polCedar = [
-        ...(pp?.cedar ? [{ label: 'Its own rules', cedar: pp.cedar }] : []),
-        ...((pp?.inherited ?? []) as any[]).filter((i) => i.cedar).map((i) => ({ label: `Inherited from ${i.from}`, cedar: i.cedar })),
-      ];
+      await loadAgentPol();
       return;
     }
     // org:<handle>[:<tab>] — the org's identity; orgfiles:<handle> — its policy files.
@@ -110,14 +104,31 @@
   }
   const close = () => navigateTo('security', 'Security');
 
+  /// An agent's rules as a policy: the Cedar they compile to (its own, then what it
+  /// inherits live from its ancestors). Its rules are changed in the Policy tab.
+  async function loadAgentPol() {
+    if (!polAgent) return;
+    const sp = await agentSpaceApi.security(polAgent.id);
+    if (!sp.ok) { denied = sp.error ?? 'Its rules could not be read.'; pol = null; return; }
+    const pp: any = sp.data?.policy ?? {};
+    const inh = ((pp.inherited ?? []) as any[]);
+    const cedar = [pp.cedar ? `// Its own rules\n${pp.cedar}` : '', ...inh.filter((i) => i.cedar).map((i) => `// Inherited from ${i.from}\n${i.cedar}`)].filter(Boolean).join('\n\n');
+    pol = { agentId: polAgent.id, name: `${displayName(polAgent)} — rules`, namespace: polAgent.namespace, cedar, canEdit: !!pp.can_edit,
+      inherits: inh.map((i) => i.from), description: `The rules of agent ${displayName(polAgent)}${inh.length ? `, with what it inherits from ${inh.map((i) => i.from).join(', ')}` : ''}.` };
+    saved = cedar;
+  }
+  // Rules changed in the Policy tab show in Overview, Test and Decisions.
+  let prevTab = 'overview';
+  $effect(() => { const t = tab; untrack(() => { if (prevTab === 'policy' && t !== 'policy' && pol?.agentId) { decisions = null; void loadAgentPol(); } prevTab = t; }); });
+
   // ── A policy ──
   let saved = $state('');
   let msg = $state('');
   let busy = $state('');
   // Not changed here: the baseline (compiled in), or anyone but InfoSec.
   // InfoSec changes any policy; you change those of the personal projects you own.
-  const locked = $derived(!pol || !!pol.readOnly || !(infosec || $ownSpaces.includes(pol.namespace)));
-  const dirty = $derived(!!pol && !locked && pol.cedar !== saved);
+  const locked = $derived(!pol || !!pol.readOnly || (pol.agentId ? !pol.canEdit : !(infosec || $ownSpaces.includes(pol.namespace))));
+  const dirty = $derived(!!pol && !pol.agentId && !locked && pol.cedar !== saved);
   /// What a Cedar text says, roughly: how many permits and forbids, and what they name.
   const shape = $derived.by(() => {
     const t = pol?.cedar ?? '';
@@ -172,9 +183,11 @@
     // Tried in the policy's own project: a project policy governs only the calls
     // that touch its project (the platform's, every call).
     const ns = pol && !pol.readOnly ? pol.namespace : undefined;
-    const body: PolicyTestBody = { principal: { kind: 'human', user_id: tUser, roles }, action: tAction,
+    // An agent's rules: decided as that agent, acting for the person picked.
+    const principal = pol?.agentId ? { kind: 'agent', agent_id: pol.agentId, on_behalf_of: tUser, roles } : { kind: 'human', user_id: tUser, roles };
+    const body: PolicyTestBody = { principal, action: tAction,
       resource: { type: tType, id: tId, ...(ns ? { attributes: { namespace: ns } } : {}) },
-      include_registry: true, draft_policies: tDraft && pol && !pol.readOnly ? [pol.cedar] : [], ...(ns ? { draft_namespace: ns } : {}) };
+      include_registry: true, draft_policies: pol?.agentId ? [] /* its saved rules are already live */ : tDraft && pol && !pol.readOnly ? [pol.cedar] : [], ...(ns ? { draft_namespace: ns } : {}) };
     const r = await securityPolicies.test(body);
     busy = ''; testRes = r.ok ? r.data : { error: r.error ?? `HTTP ${r.status}` };
   }
@@ -187,7 +200,8 @@
       ...[...String(pol!.cedar ?? '').matchAll(/@id\(\s*"([^"]+)"\s*\)/g)].map((m) => m[1])]);
     const [deny, ask] = await Promise.all([audit.query({ decision: 'deny', limit: 500 }), audit.query({ decision: 'ask', limit: 500 })]);
     decisions = [...(deny.ok ? deny.data?.records ?? [] : []), ...(ask.ok ? ask.data?.records ?? [] : [])]
-      .filter((d: any) => (d.policy_ids ?? []).some((x: string) => ids.has(x)))
+      // An agent's rules: also every refusal or approval of that agent's own calls.
+      .filter((d: any) => (d.policy_ids ?? []).some((x: string) => ids.has(x)) || (!!pol?.agentId && d.agent === pol.agentId))
       .sort((a: any, b: any) => (b.ts_ms ?? 0) - (a.ts_ms ?? 0));
   }); });
 
@@ -307,10 +321,6 @@
     { id: 'decisions', label: 'Decisions', icon: '<rect x="2" y="1" width="12" height="14" rx="1.5"/><path d="M5 5h6M5 8h6M5 11h3"/>', hint: 'What it decided recently' },
   ];
   const policySteps = $derived(infosec ? POLICY_STEPS : POLICY_STEPS.filter((x) => x.id === 'overview' || x.id === 'policy'));
-  const AGENTPOL_STEPS = [
-    { id: 'overview', label: 'Overview', icon: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="M5 6h6M5 9h4"/>', hint: 'What it can reach, what it is bound to, and its own rules' },
-    { id: 'policy', label: 'Policy', icon: '<path d="M8 1l5.5 2.2v4c0 3.5-2.3 6.4-5.5 7.6C4.8 13.6 2.5 10.7 2.5 7.2v-4L8 1z"/>', hint: 'The Cedar its rules compile to, and what it inherits' },
-  ];
   const ID_STEPS = [
     { id: 'overview', label: 'Overview', icon: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="M5 6h6M5 9h4"/>', hint: 'The sign-in provider, and how its roles become A3T roles' },
     { id: 'users', label: 'Users', icon: '<circle cx="8" cy="5" r="2.5"/><path d="M3 13a5 5 0 0110 0"/>', hint: 'Who can sign in, and their roles' },
@@ -355,7 +365,7 @@
 
   {:else if view === 'policy'}
     <div class="panel-layout">
-      <PropertiesTree icon={pol?.readOnly ? 'BL' : 'P'} color="#5530a8" name={pol?.name ?? 'Policy'} meta={pol ? (pol.readOnly ? 'compiled baseline · read only' : `policy · ${pol.namespace}`) : ''} nodes={[]} steps={policySteps} activeNode={tab} onselect={(id) => (tab = id)} />
+      <PropertiesTree icon={pol?.agentId ? 'AR' : pol?.readOnly ? 'BL' : 'P'} color="#5530a8" name={pol?.name ?? 'Policy'} meta={pol ? (pol.readOnly ? 'compiled baseline · read only' : pol.agentId ? `agent rules · ${pol.namespace}` : `policy · ${pol.namespace}`) : ''} nodes={[]} steps={policySteps} activeNode={tab} onselect={(id) => (tab = id)} />
       <div class="panel-col"><div class="panel-content"><div class="pf">
         <WizardHead step={policySteps.find((s) => s.id === tab)} />
         <section class="agt">
@@ -363,7 +373,7 @@
         {:else if pol}
           {#if tab === 'overview'}
             <div class="card">
-              <div class="card-head"><h3>1 · What it does</h3><span>{pol.readOnly ? 'compiled into the runtime' : ['default', 'a3t', 'system'].includes(pol.namespace) ? 'applies everywhere (platform policy)' : `applies to project ${pol.namespace}`}</span></div>
+              <div class="card-head"><h3>1 · What it does</h3><span>{pol.agentId ? `applies to agent ${pol.agentId}${pol.inherits?.length ? ' (own and inherited)' : ''}` : pol.readOnly ? 'compiled into the runtime' : ['default', 'a3t', 'system'].includes(pol.namespace) ? 'applies everywhere (platform policy)' : `applies to project ${pol.namespace}`}</span></div>
               {#if pol.description}<p class="lead">{pol.description}</p>{/if}
               <div class="tiles">
                 <div class="tile"><span class="v">{shape.permits}</span><span class="k">permit rules</span></div>
@@ -383,7 +393,7 @@
               {#if infosec}<div class="acts"><button class="btn2" onclick={() => (tab = 'test')}>Try a decision</button><button class="btn2" onclick={() => navigateToDetail('logs', 'Decision log', 'all')}>Decision log</button></div>
               {:else}<p class="dim">Changing it, trying a decision and the Decision log are for SuperAdmin and SecurityAdmin. The org's own rules live in its policy files.</p>{/if}
             </div>
-            {#if !locked}
+            {#if !locked && !pol.agentId}
               <div class="card">
                 <div class="card-head"><h3>3 · Delete</h3><span>its project falls back to the baseline</span></div>
                 <div class="row"><input class="grow tin" type="text" bind:value={delName} placeholder="Type {pol.name} to delete it" />
@@ -391,6 +401,8 @@
               </div>
             {/if}
 
+          {:else if tab === 'policy' && pol.agentId}
+            {#if polAgent}<AgentSecurity agent={polAgent} />{/if}
           {:else if tab === 'policy'}
             <div class="card">
               <div class="card-head"><h3>Cedar</h3><span>{pol.readOnly ? 'read only — compiled into the runtime' : locked ? 'read only — SuperAdmin, SecurityAdmin or the project’s owner change it' : 'forbid overrides permit; anything not permitted is denied'}</span></div>
@@ -409,12 +421,12 @@
             <div class="card">
               <div class="card-head"><h3>1 · The request</h3><span>who, doing what, to what</span></div>
               <div class="fields">
-                <label class="fld">As<select bind:value={tUser} onfocus={() => { if (!users.length) void loadIdp(); }}><option value="">Pick a person…</option>{#each users as u (u.id)}<option value={u.id}>{u.email ?? u.username}</option>{/each}</select></label>
+                <label class="fld">{pol.agentId ? 'Acting for' : 'As'}<select bind:value={tUser} onfocus={() => { if (!users.length) void loadIdp(); }}><option value="">Pick a person…</option>{#each users as u (u.id)}<option value={u.id}>{u.email ?? u.username}</option>{/each}</select></label>
                 <label class="fld">Action<select bind:value={tAction}>{#each ACTIONS as a (a)}<option>{a}</option>{/each}</select></label>
                 <label class="fld">Resource type<select bind:value={tType}>{#each RES_TYPES as r (r)}<option>{r}</option>{/each}</select></label>
                 <label class="fld">Resource<input class="mono" bind:value={tId} placeholder="list_flows" /></label>
               </div>
-              {#if !pol.readOnly}<label class="fld chk"><input type="checkbox" bind:checked={tDraft} /> With this policy as written here {dirty ? '(unsaved)' : ''}</label>{/if}
+              {#if !pol.readOnly && !pol.agentId}<label class="fld chk"><input type="checkbox" bind:checked={tDraft} /> With this policy as written here {dirty ? '(unsaved)' : ''}</label>{/if}
               <div class="acts"><button class="btn2 primary" disabled={!!busy || edition === 'ce'} onclick={runTest}>{busy === 'test' ? 'Deciding…' : 'Decide'}</button>{#if edition === 'ce'}<span class="dim">Needs an EE runtime.</span>{/if}</div>
             </div>
             {#if testRes}
@@ -450,28 +462,6 @@
   {:else if view === 'org'}
     <OrgSecurity org={orgH} section={orgSection} project={orgProject} bind:tab />
 
-  {:else if view === 'agentpol'}
-    <div class="panel-layout">
-      <PropertiesTree icon="AR" color="#5530a8" name={polAgent ? `${displayName(polAgent)} — rules` : 'Agent rules'} meta={polAgent ? `agent rules · ${polAgent.namespace}` : ''} nodes={[]} steps={AGENTPOL_STEPS} activeNode={tab} onselect={(id) => (tab = id)} />
-      <div class="panel-col"><div class="panel-content"><div class="pf">
-        <WizardHead step={AGENTPOL_STEPS.find((s) => s.id === tab)} />
-        {#if !polAgent}<p class="dim">Loading…</p>
-        {:else if tab === 'overview'}<AgentSecurity agent={polAgent} />
-        {:else}
-          <section class="agt">
-          {#if polCedar === null}<p class="dim">Reading its policy…</p>
-          {:else if polCedar.length}
-            {#each polCedar as c (c.label)}
-              <div class="card">
-                <div class="card-head"><h3>{c.label}</h3><span>read only — compiled from its rules; change them in Overview</span></div>
-                <textarea class="cedar" rows="12" spellcheck="false" readonly value={c.cedar}></textarea>
-              </div>
-            {/each}
-          {:else}<p class="empty">No rules of its own or inherited: only the baseline and its project's policies apply.</p>{/if}
-          </section>
-        {/if}
-      </div></div></div>
-    </div>
   {:else if view === 'agents'}
     <AgentInventory org={invOrg} />
 
