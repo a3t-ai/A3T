@@ -105,7 +105,11 @@
 
   /// Rows grouped under their namespace, or null for lists that have none
   /// (conversations, resource categories) — those stay flat.
-  const groups = $derived(groupByNamespace(shown, spec?.source === 'settings-sections' || spec?.source === 'resources' || spec?.source === 'projects'));
+  /// A project picked in the top bar: its rows need no heading repeating it.
+  const groups = $derived.by(() => {
+    const g = groupByNamespace(shown, spec?.source === 'settings-sections' || spec?.source === 'resources' || spec?.source === 'projects');
+    return g && getProject() && g.length === 1 && g[0].ns === getProject() ? null : g;
+  });
   /// All projects: each project's items folded under its owner, as Projects shows
   /// them. (Resources keep their categories; Projects and Settings are already so.)
   const ownerGroups = $derived(groups && !getProject() && !['settings-sections', 'resources', 'projects'].includes(spec?.source ?? '')
