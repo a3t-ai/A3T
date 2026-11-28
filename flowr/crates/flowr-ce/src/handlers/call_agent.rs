@@ -767,6 +767,11 @@ impl TaskHandler for AgentHandler {
         }
         if state.procedural_hit {
             debug!("procedural hit — skipping reasoning loop");
+            // No model streams this answer: send it to an attached chat stream
+            // as one piece, as the model's tokens would be.
+            if let Some(answer) = &state.agent_response {
+                crate::token_stream::publish(&config.session_id, "token", answer.clone());
+            }
         }
 
         if !state.procedural_hit {

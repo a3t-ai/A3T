@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_onboarding
-  version: 1.3.0
+  version: 1.3.3
   title: Onboarding
   metadata:
     description: >
@@ -327,7 +327,7 @@ do:
             values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm, mcp_servers: [($n + "/mcp_" + $u + "_deepwiki")],
               system_prompt: "You are Governed, a research agent with DeepWiki (a public MCP server) that reads the documentation of public GitHub repositories. Read the wiki structure, then the pages you need, and answer from them. Your organisation's policy does not let you use DeepWiki's ask_wiki_question tool: if it is refused, say so and read the pages instead." } },
           { fn: "ops", from: { kind: "agent", id: ("agent_" + $u + "_governed") }, mode: "inherit",
-            values: { system_prompt: "You are Ops, a support engineer's assistant. You inherit from the Governed agent: the same DeepWiki tools and the same tool policy. Help with questions about open-source projects the shop's systems use (for example a3t-ai/A3T) by reading their DeepWiki pages." } },
+            values: { system_prompt: "You are Ops, a support engineer's assistant. You inherit from the Governed agent: the same DeepWiki tools and the same tool policy. Help with questions about open-source projects the shop's systems use (for example modelcontextprotocol/servers) by reading their DeepWiki pages." } },
           { fn: "procedures", from: { kind: "template", id: "tmpl_a3t_agent" }, mode: "template",
             values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm,
               memory_config: { working: { read: true, write: true }, episodic: { read: true, write: true }, semantic: { read: true }, procedural: { read: true } },
@@ -353,6 +353,12 @@ do:
           if: '${ ($context._had | index("agent_" + $context._nsu + "_" + $_sp.fn)) == null }'
           try:
             do:
+            # The loop's item, kept where the subflow's input can read it.
+            - demo-agent-spec:
+                set:
+                  _cur: '${ $_sp }'
+                export:
+                  as: '${ $context + {_cur: ._cur} }'
             - demo-agent-create:
                 run:
                   workflow:
@@ -362,13 +368,13 @@ do:
                       action: create
                       org_id: org-default
                       user_id: '${ $context._me }'
-                      name: '${ $_sp.fn }'
+                      name: '${ $context._cur.fn }'
                       project: '${ $context._ns }'
-                      from: '${ $_sp.from }'
-                      mode: '${ $_sp.mode }'
+                      from: '${ $context._cur.from }'
+                      mode: '${ $context._cur.mode }'
                       agent_mode: session
-                      values: '${ $_sp.values }'
-                      resource_bindings: '${ if $_sp.values.llm_resource then {llm: $_sp.values.llm_resource} else {} end }'
+                      values: '${ $context._cur.values }'
+                      resource_bindings: '${ if $context._cur.values.llm_resource then {llm: $context._cur.values.llm_resource} else {} end }'
           catch:
             do:
             - demo-agent-failed:
@@ -450,7 +456,8 @@ do:
             do:
             - demo-fact-failed:
                 set:
-                  _problems: '${ ($context._problems // []) + ["memory: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+                  # Already there (a set-up carried on after a stop): that is done, not a problem.
+                  _problems: '${ ($context._problems // []) + (((($context.error // {}) | .detail // .title // "failed") | tostring) as $e | if ($e | test("key_exists")) then [] else ["memory: " + $e] end) }'
                 export:
                   as: '${ $context + {_problems: ._problems} }'
 - demo-procs:
@@ -472,7 +479,8 @@ do:
             do:
             - demo-proc-failed:
                 set:
-                  _problems: '${ ($context._problems // []) + ["procedures: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+                  # Already there (a set-up carried on after a stop): that is done, not a problem.
+                  _problems: '${ ($context._problems // []) + (((($context.error // {}) | .detail // .title // "failed") | tostring) as $e | if ($e | test("key_exists")) then [] else ["procedures: " + $e] end) }'
                 export:
                   as: '${ $context + {_problems: ._problems} }'
 # A branch of the helpdesk: the same agent, trying shorter answers, with a

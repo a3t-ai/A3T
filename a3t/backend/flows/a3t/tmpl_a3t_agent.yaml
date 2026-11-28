@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_agent
-  version: '4.7.1'
+  version: '4.7.2'
   title: Chat agent
   metadata:
     description: >
@@ -61,7 +61,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: a3t/tmpl_a3t_agent
-                      version: 4.7.1
+                      version: 4.7.2
                       run_id: '${ (($workflow // {}).id // "") | tostring }'
                       principal: '${ (($context._principal // {}).user // "") | tostring }'
                       step: load_agent
@@ -162,7 +162,11 @@ do:
                else {} end)
             + (if $context._mode == "ephemeral" then {memory_resource: null}
                elif ($context._mode == "persistent" or $context._mode == "reactive") then {memory_config: {semantic: {read: true, reflect: true}}}
-               else {} end) }
+               else {} end)
+            # The agent's own memory settings (e.g. procedural reads on: procedures
+            # that run flows first, the LLM for the rest), over the mode's.
+            | (if (($context._vars.memory_config // null) | type) == "object"
+               then .memory_config = ((.memory_config // {}) * $context._vars.memory_config) else . end) }
       export:
         as: '${ $context + . }'
 
