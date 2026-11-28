@@ -185,7 +185,9 @@
   });
 
   let messagesEl = $state<HTMLDivElement>();
-  let agents = $state<{ id: string; name: string; llm: string; target: string; ep_path: string; system_default: boolean; enabled_tools?: string[]; mcp_servers?: string[] }[]>([]);
+  let agents = $state<{ id: string; name: string; llm: string; target: string; ep_path: string; system_default: boolean; status: string; enabled_tools?: string[]; mcp_servers?: string[] }[]>([]);
+  /// The A3T assistant: who the chat talks to unless someone picks another agent.
+  const ASSISTANT = 'agent_a3t_assistant';
   let selectedAgent = $state<string>(loadLS<string>(LS_AGENT, ''));
   let sessionId = $state<string>('');
 
@@ -453,6 +455,7 @@
       target: r.target ?? '',
       ep_path: r.ep_path ?? '',
       system_default: !!r.system_default,
+      status: String(r.status ?? ''),
       // Left UNDEFINED when the agent has no tool restriction, rather than
       // coerced to []. The two mean different things now: undefined is "never
       // configured" (not narrowed), [] is "configured down to nothing" (every
@@ -461,11 +464,15 @@
       enabled_tools: Array.isArray(r.enabled_tools) ? r.enabled_tools : undefined,
       mcp_servers: mcpServerRefs(r.mcp_servers ?? variablesOf(r).mcp_servers, r.namespace),
     }));
-    const fallback = (agents.find(a => a.system_default) ?? agents[0])?.id ?? '';
+    // The A3T assistant unless an agent is marked as the default; never a
+    // blocked agent (it takes no calls), and only then the first that answers.
+    const usable = agents.filter(a => a.status !== 'blocked');
+    const fallback = (usable.find(a => a.system_default) ?? usable.find(a => a.id === ASSISTANT) ?? usable[0])?.id ?? '';
     if (!canPickAgent) {
       agents = agents.filter(a => a.id === fallback);
       selectedAgent = fallback;
-    } else if (!selectedAgent && agents.length > 0) {
+    } else if (agents.length > 0 && !agents.some(a => a.id === selectedAgent)) {
+      // None chosen yet, or the one remembered on this browser is gone.
       selectedAgent = fallback;
     }
   }
