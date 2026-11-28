@@ -1,0 +1,257 @@
+document:
+  dsl: 1.0.3
+  namespace: a3t
+  name: flow_a3t_onboarding
+  version: 1.0.2
+  metadata:
+    description: >
+      A new person's first run. Someone who signed up with Google, GitHub or
+      LinkedIn gets a handle of their own and one project, the demo project
+      <handle>-demo, which only they see. The console calls { action: start }
+      after every sign-in: it sets up a person who is new and is a no-op for
+      everyone else (anyone in an org, anyone who already has projects, admins,
+      viewers). { action: get } answers the state only.
+      Input: { action: start | get, email?, name? }.
+      Output: { ok, onboarding? (user_id, handle, project, step, created_at),
+      created?, eligible?, error? }. The caller is $context._principal.
+# Request/response for the console: a run that is interrupted is retried by the
+# caller (start is idempotent), so it keeps no step journal (spec §5.15).
+metadata:
+  a3t:
+    extends: system/flow_system_base@1.0.0
+    durability: transient
+do:
+- whoami:
+    set:
+      _me: '${ ($context._principal // {}).user }'
+      # Only someone who may build is set up (self-serve accounts get the
+      # operator role from their sign-in provider, which carries Admin,
+      # Operator and Viewer). Platform staff (SuperAdmin, SecurityAdmin) are
+      # left alone; so is anyone in an org (checked below).
+      _newcomer_role: '${ (($context._principal // {}).roles // []) as $r | ($r | index("Operator") != null) and (["SuperAdmin", "SecurityAdmin"] | map(. as $x | $r | index($x) != null) | any | not) }'
+      _args: '${ . }'
+    export:
+      as: "."
+- signed-in:
+    switch:
+    - anonymous:
+        when: '${ $context._me == null }'
+        then: deny
+    - default:
+        then: load-state
+- deny:
+    set:
+      ok: false
+      error: Sign in first.
+    then: end
+# No onboarding table until the first person is set up.
+- load-state:
+    try:
+      do:
+      - load-state-query:
+          call: lancedb
+          with:
+            operation: query
+            table: onboarding
+            filter: user_id = "${ $context._me }"
+            limit: 1
+            _resource: a3t/a3t-platform-db
+          export:
+            as: '${ $context + {_state: .} }'
+    catch:
+      do:
+      - load-state-none:
+          set:
+            _state: []
+          export:
+            as: "."
+- route:
+    switch:
+    - known:
+        when: '${ ($context._state | length) > 0 }'
+        then: known
+    - get:
+        when: '${ ($context._args.action // "get") != "start" }'
+        then: not-started
+    - default:
+        then: load-profile
+- known:
+    set:
+      ok: true
+      created: false
+      onboarding: '${ $context._state[0] }'
+    then: end
+- not-started:
+    set:
+      ok: true
+      onboarding: null
+    then: end
+
+# ── start: is this a newcomer? ──
+- load-profile:
+    call: lancedb
+    with:
+      operation: query
+      table: profiles
+      filter: user_id = "${ $context._me }"
+      limit: 1
+      _resource: a3t/a3t-platform-db
+    export:
+      as: '{_profile: .}'
+- load-my-orgs:
+    call: lancedb
+    with:
+      operation: query
+      table: org_members
+      filter: user_id = "${ $context._me }"
+      limit: 1
+      _resource: a3t/a3t-platform-db
+    export:
+      as: '{_myorgs: .}'
+- load-my-projects:
+    call: lancedb
+    with:
+      operation: query
+      table: projects
+      filter: owner_id = "${ $context._me }"
+      limit: 1
+      _resource: a3t/a3t-platform-db
+    export:
+      as: '{_myprojects: .}'
+- eligible:
+    switch:
+    - not-a-newcomer:
+        when: '${ ($context._newcomer_role | not) or ($context._myorgs | length) > 0 or ($context._myprojects | length) > 0 }'
+        then: not-eligible
+    - has-handle:
+        when: '${ ($context._profile | length) > 0 }'
+        then: use-handle
+    - default:
+        then: propose-handle
+- not-eligible:
+    set:
+      ok: true
+      eligible: false
+      # Why not: the role (staff or viewer), an org, or projects of their own.
+      reason: '${ if ($context._newcomer_role | not) then "role" elif ($context._myorgs | length) > 0 then "org" else "projects" end }'
+      onboarding: null
+    then: end
+
+# ── a handle from the email: ann.lee@x.io → ann-lee, then ann-lee-2 … if taken ──
+- propose-handle:
+    set:
+      _base: >-
+        ${ (($context._args.email // "") | split("@") | .[0] | ascii_downcase
+             | gsub("[^a-z0-9]+"; "-") | gsub("^-+|-+$"; "") | .[0:20] | gsub("-+$"; "")) as $b
+           | (if ($b | length) < 2 then "user" else $b end) as $b
+           | (if (["a3t", "system", "default", "admin", "api", "p", "www", "platform", "org", "user"] | index($b)) != null then $b + "-1" else $b end) }
+    export:
+      as: "."
+- taken-profiles:
+    call: lancedb
+    with:
+      operation: query
+      table: profiles
+      filter: handle = "${ $context._base }" OR handle LIKE "${ $context._base }-%"
+      limit: 1000
+      _resource: a3t/a3t-platform-db
+    export:
+      as: '{_taken_p: .}'
+- taken-orgs:
+    call: lancedb
+    with:
+      operation: query
+      table: orgs
+      filter: slug = "${ $context._base }" OR slug LIKE "${ $context._base }-%"
+      limit: 1000
+      _resource: a3t/a3t-platform-db
+    export:
+      as: '{_taken_o: .}'
+- pick-handle:
+    set:
+      _handle: >-
+        ${ ([$context._taken_p[].handle] + [$context._taken_o[].slug]) as $t
+           | [$context._base] + [range(2; 1000) | "\($context._base)-\(.)"]
+           | map(select(. as $h | $t | index($h) == null)) | .[0] }
+    export:
+      as: "."
+- claim:
+    run:
+      workflow:
+        namespace: a3t
+        name: flow_a3t_profile
+        input:
+          action: claim
+          handle: '${ $context._handle }'
+          email: '${ $context._args.email // "" }'
+          name: '${ $context._args.name // "" }'
+    export:
+      as: '${ $context + {_claim: .} }'
+- claimed:
+    switch:
+    - failed:
+        when: '${ ($context._claim.ok // false) | not }'
+        then: claim-failed
+    - default:
+        then: make-project
+- claim-failed:
+    set:
+      ok: false
+      error: '${ "Your handle could not be set up: " + ($context._claim.error // "unknown error") }'
+    then: end
+- use-handle:
+    set:
+      _handle: '${ $context._profile[0].handle }'
+    export:
+      as: "."
+
+# ── the demo project, theirs alone ──
+- make-project:
+    run:
+      workflow:
+        namespace: a3t
+        name: flow_a3t_projects
+        input:
+          action: create
+          owner_kind: user
+          owner: '${ $context._handle }'
+          name: demo
+          display_name: Demo
+          description: Your own project to learn A3T in. Only you can see it.
+          private: true
+    export:
+      as: '${ $context + {_project: .} }'
+- made:
+    switch:
+    - failed:
+        when: '${ ($context._project.ok // false) | not }'
+        then: project-failed
+    - default:
+        then: record
+- project-failed:
+    set:
+      ok: false
+      error: '${ "Your demo project could not be created: " + ($context._project.error // "unknown error") }'
+    then: end
+- record:
+    call: lancedb
+    with:
+      operation: insert
+      table: onboarding
+      records:
+      - user_id: '${ $context._me }'
+        handle: '${ $context._handle }'
+        project: '${ $context._handle + "-demo" }'
+        step: welcome
+        created_at: '${ now | todate }'
+      _resource: a3t/a3t-platform-db
+- done:
+    set:
+      ok: true
+      created: true
+      onboarding:
+        user_id: '${ $context._me }'
+        handle: '${ $context._handle }'
+        project: '${ $context._handle + "-demo" }'
+        step: welcome
+    then: end

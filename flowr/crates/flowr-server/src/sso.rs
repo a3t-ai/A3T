@@ -53,6 +53,21 @@ const HANDOFF_TTL_SECS: usize = 120;
 const EDITOR_SCHEMES: &[&str] = &["vscode", "vscode-insiders", "vscodium", "cursor", "windsurf"];
 const EDITOR_EXTENSION: &str = "a3t-ai.a3t";
 const SSO_ADDED_BY: &str = "sso";
+/// Sign-in for anyone, no organisation needed: the name the sign-in page sends
+/// (`/auth/sso/start?provider=`) and the realm's identity provider for it.
+/// A first sign-in this way is also the sign-up; the console then sets up the
+/// person's own handle and demo project (`a3t/flow_a3t_onboarding`).
+pub const SOCIAL: &[(&str, &str)] = &[("google", "google"), ("github", "github"), ("linkedin", "linkedin-openid-connect")];
+
+/// The realm's alias for a social provider the page names.
+pub fn social_alias(name: &str) -> Option<&'static str> {
+    SOCIAL.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
+}
+
+/// Whether a realm identity provider is one of the social ones.
+pub fn is_social(alias: &str) -> bool {
+    SOCIAL.iter().any(|(_, a)| *a == alias)
+}
 
 /// An org as sign-in needs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -170,6 +185,8 @@ struct Handoff {
 #[derive(Deserialize)]
 pub struct StartQuery {
     pub org: Option<String>,
+    /// A social provider (`google`, `github`, `linkedin`) instead of an org.
+    pub provider: Option<String>,
     pub email: Option<String>,
     #[serde(rename = "return")]
     pub ret: Option<String>,
@@ -265,9 +282,17 @@ pub async fn start_handler(Extension(config): Extension<Arc<AuthConfig>>, Query(
         (Some(r), _) if !editor_redirect_ok(&config, r) => return error(StatusCode::BAD_REQUEST, "This editor cannot sign in here (redirect_uri not allowed)."),
         _ => return error(StatusCode::BAD_REQUEST, "An editor's sign-in needs redirect_uri and an S256 code_challenge."),
     };
+    // A social provider: straight to it, no organisation.
+    let social = match q.provider.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) => match social_alias(p) {
+            Some(a) => Some(a),
+            None => return error(StatusCode::BAD_REQUEST, "Sign in with Google, GitHub or LinkedIn."),
+        },
+        None => None,
+    };
     // An editor without an org or email: the realm's own sign-in page, which
     // offers every provider.
-    let org = if editor.is_some() && q.org.is_none() && q.email.is_none() {
+    let org = if social.is_some() || (editor.is_some() && q.org.is_none() && q.email.is_none()) {
         None
     } else {
         let orgs = match platform_rows(&config, "orgs", None).await {
@@ -285,7 +310,7 @@ pub async fn start_handler(Extension(config): Extension<Arc<AuthConfig>>, Query(
         aud: STATE_AUD.into(),
         exp: chrono::Utc::now().timestamp() as usize + STATE_TTL_SECS,
         pkce,
-        idp: org.as_ref().map(|o| o.idp_alias.clone()).unwrap_or_default(),
+        idp: org.as_ref().map(|o| o.idp_alias.clone()).or(social.map(String::from)).unwrap_or_default(),
         ret: return_origin(&config, q.ret.as_deref()),
         client_redirect: editor.as_ref().map(|e| e.0.clone()),
         client_challenge: editor.as_ref().map(|e| e.1.clone()),
@@ -303,13 +328,13 @@ pub async fn start_handler(Extension(config): Extension<Arc<AuthConfig>>, Query(
         .append_pair("state", &state)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
-    if let Some(org) = &org {
-        url.query_pairs_mut().append_pair("kc_idp_hint", &org.idp_alias);
+    if let Some(hint) = org.as_ref().map(|o| o.idp_alias.as_str()).or(social) {
+        url.query_pairs_mut().append_pair("kc_idp_hint", hint);
     }
     if let Some(e) = q.email.as_deref().filter(|e| e.contains('@')) {
         url.query_pairs_mut().append_pair("login_hint", e);
     }
-    info!(org = %org.as_ref().map(|o| o.handle.as_str()).unwrap_or("-"), editor = editor.is_some(), "sso: sign-in started");
+    info!(org = %org.as_ref().map(|o| o.handle.as_str()).unwrap_or("-"), provider = social.unwrap_or("-"), editor = editor.is_some(), "sso: sign-in started");
     redirect(url.as_str())
 }
 
@@ -381,6 +406,15 @@ pub async fn callback_handler(Extension(config): Extension<Arc<AuthConfig>>, Que
             return back("Your organisation membership could not be updated. Try again.");
         }
         info!(org = %org.handle, user = %sub, email = %email, role = ?role, groups = ?groups, "sso: signed in");
+    } else if is_social(&via) {
+        // Anyone may sign up this way, so the address must be one the provider
+        // checked: it names the account, and an existing account is only ever
+        // linked after its own sign-in (the realm's first-login flow).
+        if email.is_empty() || claims.get("email_verified").and_then(|v| v.as_bool()) != Some(true) {
+            warn!(via = %via, user = %sub, "sso: social sign-in without a verified email refused");
+            return back("Your account there has no verified email address. Verify one with the provider, or use another way to sign in.");
+        }
+        info!(via = %via, user = %sub, email = %email, "sso: signed in (social)");
     } else if !via.is_empty() {
         warn!(via = %via, user = %sub, "sso: provider belongs to no organisation");
     }
@@ -484,6 +518,15 @@ fn urlenc(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn social_providers_map_to_realm_aliases() {
+        assert_eq!(social_alias("linkedin"), Some("linkedin-openid-connect"));
+        assert_eq!(social_alias("google"), Some("google"));
+        assert_eq!(social_alias("github"), Some("github"));
+        assert_eq!(social_alias("org-acme"), None, "an org's provider is never a social one");
+        assert!(is_social("linkedin-openid-connect") && !is_social("org-acme") && !is_social(""));
+    }
 
     fn rows() -> Vec<Value> {
         vec![

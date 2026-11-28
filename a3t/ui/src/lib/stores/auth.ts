@@ -140,6 +140,15 @@ export function ssoStartUrl(orgOrEmail: string): string {
   return `${API_BASE}/auth/sso/start?${q}`;
 }
 
+/// Google, GitHub or LinkedIn: anyone may sign in this way, and the first time
+/// is the sign-up (FlowR's `/auth/sso/start?provider=`).
+export type Social = 'google' | 'github' | 'linkedin';
+export function socialStartUrl(provider: Social): string {
+  const q = new URLSearchParams({ provider });
+  if (typeof window !== 'undefined') q.set('return', window.location.origin);
+  return `${API_BASE}/auth/sso/start?${q}`;
+}
+
 /// Back from the organisation's sign-in: turn `#sso=…` into the session.
 /// `null` when this page load isn't a return from it.
 export function completeSso(): { ok: boolean; error?: string } | null {

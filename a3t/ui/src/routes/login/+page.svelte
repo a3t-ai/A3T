@@ -1,9 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { login, setFirstPassword, isAuthenticated, ssoStartUrl, completeSso } from '$lib/stores/auth';
+  import { login, setFirstPassword, isAuthenticated, ssoStartUrl, socialStartUrl, completeSso, type Social } from '$lib/stores/auth';
   import { API_BASE } from '$lib/config';
   import { onMount } from 'svelte';
-  import { startEarlyAccess, finishEarlyAccess, providersAvailable, PROVIDER_LABEL, type Provider, type Identity } from '$lib/core/auth/earlyAccess';
 
   let email = $state('');
   let password = $state('');
@@ -76,15 +75,6 @@
     try { const e = sessionStorage.getItem('a3t_sso_error'); if (e) { error = e; sessionStorage.removeItem('a3t_sso_error'); } } catch { /* private mode */ }
     // Already logged in? Redirect to app
     const unsub = isAuthenticated.subscribe(v => { if (v) goto('/'); });
-    // Back from LinkedIn: file the request with the verified identity.
-    void (async () => {
-      const r = await finishEarlyAccess();
-      if (!r) return;
-      showForm = true;
-      void providersAvailable().then((ok) => (providersOn = ok));   // so "try again" has the buttons
-      if (r.error || !r.identity) { formError = r.error ?? 'Sign-in failed.'; return; }
-      await fromProvider(r.identity);
-    })();
     return unsub;
   });
 
@@ -149,75 +139,14 @@
   }
   function chooseCancel() { choosing = false; password = ''; newPassword = ''; confirmPassword = ''; chooseError = ''; }
 
-  // ── Request Early Access. The visitor isn't signed in, so this posts to FlowR's
-  // public /auth/early-access, which checks and saves it (admins read the requests
-  // through `a3t/flow_a3t_early_access`). Webhooks need a token or a signature. ──
-  const EARLY_ACCESS = '/auth/early-access';
-  let showForm = $state(false);
-  let submitting = $state(false);
-  type Request = { name: string; email: string; company: string; use_case: string; provider?: Provider; verified?: boolean };
-  let submitted = $state<Request | null>(null);
-  // `website` is a honeypot: hidden from people, filled in by form-filling bots.
-  let form = $state({ name: '', email: '', company: '', use_case: '', website: '' });
-  let formError = $state('');
-  let leaving = $state<Provider | null>(null);
-
-  /// The provider buttons show only once the sign-in realm answers; until it is
-  /// set up the popup is just the form.
-  let providersOn = $state(false);
-  function openForm() {
-    showForm = true; submitted = null; formError = '';
-    void providersAvailable().then((ok) => (providersOn = ok));
-  }
-  function closeForm() { showForm = false; }
-
-  async function go(p: Provider) {
-    formError = ''; leaving = p;
-    try { await startEarlyAccess(p); }
-    catch { leaving = null; formError = `Could not start signing in with ${PROVIDER_LABEL[p]}.`; }
-  }
-
-  /// Back from a provider: it vouched for the name and email.
-  function fromProvider(who: Identity) {
-    return fileRequest({
-      name: who.name, email: who.email, company: '',
-      use_case: `Signed in with ${PROVIDER_LABEL[who.provider]}${who.verified ? '' : ' (email not verified)'}`,
-      provider: who.provider, verified: who.verified,
-    });
-  }
-
-  /// Or typed in by hand.
-  async function submitForm(e: Event) {
-    e.preventDefault();
-    if (form.website) { submitted = { ...form }; return; } // a bot: look accepted, send nothing
-    await fileRequest({ name: form.name.trim(), email: form.email.trim(), company: form.company.trim(), use_case: form.use_case.trim() });
-    if (submitted) form = { name: '', email: '', company: '', use_case: '', website: '' };
-  }
-
-  async function fileRequest(who: Request) {
-    submitting = true; formError = '';
-    try {
-      const payload = {
-        name: who.name,
-        email: who.email,
-        company: who.company,
-        use_case: who.use_case,
-        ...(who.provider ? { provider: who.provider, email_verified: !!who.verified } : {}),
-      };
-      const res = await fetch(`${API_BASE}${EARLY_ACCESS}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.ok) throw new Error(data?.error || 'Request failed. Please try again later.');
-      submitted = who;
-    } catch (err: any) {
-      formError = err?.message || 'Something went wrong. Please try again.';
-    } finally {
-      submitting = false;
-    }
-  }
+  // ── Sign in with Google, GitHub or LinkedIn. The first time is also the
+  // sign-up: the console then sets up the person's handle and demo project.
+  // Email and password (staff, invited accounts) and organisation sign-in are
+  // under "Other ways to sign in". ──
+  let leaving = $state<Social | null>(null);
+  let others = $state(false);
+  function social(p: Social) { error = ''; leaving = p; window.location.href = socialStartUrl(p); }
+  const SOCIAL_LABEL: Record<Social, string> = { google: 'Google', github: 'GitHub', linkedin: 'LinkedIn' };
 </script>
 
 <svelte:head>
@@ -302,13 +231,33 @@
           <a class="link-btn small" href={`${API_BASE}/auth/account`} target="_blank" rel="noopener">Lost your authenticator?</a>
         </div>
       {:else}
-      <h1>Sign in</h1>
-      <p class="auth-sub">Enter your credentials to access the platform.</p>
+      <h1>Sign in to A3T</h1>
+      <p class="auth-sub">New here? Signing in creates your account and a demo project to learn in.</p>
 
       {#if error}
         <div class="auth-error">{error}{#if needSetup} <a class="link-btn small" href={`${API_BASE}/auth/account`} target="_blank" rel="noopener">Set up an authenticator</a>{/if}{#if mayHaveCode} <button type="button" class="link-btn small" onclick={() => { codeStep = true; otp = ''; error = ''; mayHaveCode = false; setTimeout(() => otpInput?.focus(), 0); }}>Enter my authenticator code</button>{/if}</div>
       {/if}
 
+      <div class="social">
+        <button type="button" class="social-btn" disabled={!!leaving} onclick={() => social('google')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>
+          <span>{leaving === 'google' ? 'Opening Google…' : 'Continue with Google'}</span>
+        </button>
+        <button type="button" class="social-btn" disabled={!!leaving} onclick={() => social('github')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.7.8 1.2 1.9 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .5z"/></svg>
+          <span>{leaving === 'github' ? 'Opening GitHub…' : 'Continue with GitHub'}</span>
+        </button>
+        <button type="button" class="social-btn" disabled={!!leaving} onclick={() => social('linkedin')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#0A66C2"/><path fill="#fff" d="M7.1 9.5H4.6V19h2.5V9.5zM5.9 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM19.4 13.6c0-2.6-1.4-4.3-3.7-4.3-1.3 0-2.2.7-2.6 1.4V9.5h-2.4V19h2.5v-5c0-1.3.6-2.2 1.8-2.2 1.1 0 1.6.8 1.6 2.2v5h2.5v-5.4z"/></svg>
+          <span>{leaving === 'linkedin' ? 'Opening LinkedIn…' : 'Continue with LinkedIn'}</span>
+        </button>
+      </div>
+      <p class="social-note">We get only your name and email from {leaving ? SOCIAL_LABEL[leaving] : 'the provider'}. Nothing to fill in.</p>
+
+      {#if !others}
+        <button type="button" class="link-btn others" onclick={() => (others = true)}>Other ways to sign in</button>
+      {:else}
+      <div class="sso-or"><span>or with email</span></div>
       <form onsubmit={handleSubmit}>
         <div class="field">
           <label for="email">Email</label>
@@ -330,7 +279,7 @@
         </button>
       </form>
 
-      <div class="sso-or"><span>or</span></div>
+      <div class="sso-or"><span>or your organisation</span></div>
       {#if !ssoOpen}
         <button type="button" class="sso-submit" onclick={() => { ssoOpen = true; ssoError = ''; }}>
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="5" cy="8" r="3"/><path d="M8 8h7M12.5 8v2.5M14.5 8v2"/></svg>
@@ -353,74 +302,9 @@
         </form>
       {/if}
       {/if}
+      {/if}
     {/if}
-
-    <!-- On a phone the side panel (and its big button) is hidden: the same button here. -->
-    <div class="phone-cta">
-      <button type="button" class="cta-btn" onclick={openForm}>Request Early Access <span class="cta-arrow">→</span></button>
-      <span class="cta-note">Invite-only during private beta.</span>
-    </div>
   </div>
-
-  {#if showForm}
-    <div class="modal-overlay" onclick={closeForm} role="presentation">
-      <div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-        <button class="modal-close" onclick={closeForm} aria-label="Close">×</button>
-        {#if submitted}
-          <div class="modal-success">
-            <div class="success-check">✓</div>
-            <h2>Thank you{submitted.name ? `, ${submitted.name.split(' ')[0]}` : ''}</h2>
-            <p>We've saved your request{submitted.provider ? ` (via ${PROVIDER_LABEL[submitted.provider]})` : ''}. We'll be in touch soon at <b>{submitted.email}</b> to set up your account.</p>
-            <button type="button" class="auth-submit" onclick={closeForm}>Done</button>
-          </div>
-        {:else}
-          <h2>Request Early Access</h2>
-          <p class="modal-sub">A3T is invite-only during private beta. Tell us a bit about you.</p>
-          {#if formError}<div class="auth-error">{formError}</div>{/if}
-          {#if submitting}
-            <p class="ea-wait"><span class="spinner dark"></span> Sending your request…</p>
-          {:else}
-{#if providersOn}
-            <div class="ea-providers">
-              <button type="button" class="ea-btn" disabled={!!leaving} onclick={() => go('linkedin')}>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#0A66C2"/><path fill="#fff" d="M7.1 9.5H4.6V19h2.5V9.5zM5.9 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM19.4 13.6c0-2.6-1.4-4.3-3.7-4.3-1.3 0-2.2.7-2.6 1.4V9.5h-2.4V19h2.5v-5c0-1.3.6-2.2 1.8-2.2 1.1 0 1.6.8 1.6 2.2v5h2.5v-5.4z"/></svg>
-                <span>{leaving === 'linkedin' ? 'Opening LinkedIn…' : 'Continue with LinkedIn'}</span>
-              </button>
-            </div>
-            <p class="ea-note">Signing in only shares your name and email with us — it doesn't create an account or give you access.</p>
-
-            <div class="ea-or"><span>or fill in</span></div>
-
-            {/if}
-
-            <form onsubmit={submitForm}>
-              <div class="field">
-                <label for="ea-name">Name</label>
-                <input id="ea-name" bind:value={form.name} placeholder="Jane Doe" required />
-              </div>
-              <div class="field">
-                <label for="ea-email">Work email</label>
-                <input id="ea-email" type="email" bind:value={form.email} placeholder="jane@company.com" required />
-              </div>
-              <div class="field">
-                <label for="ea-company">Company <span class="opt">(optional)</span></label>
-                <input id="ea-company" bind:value={form.company} placeholder="Acme Inc." />
-              </div>
-              <div class="field">
-                <label for="ea-use">What do you want to build? <span class="opt">(optional)</span></label>
-                <textarea id="ea-use" rows="3" bind:value={form.use_case} placeholder="Multi-agent workflows for…"></textarea>
-              </div>
-              <div class="hp" aria-hidden="true">
-                <label for="ea-website">Website</label>
-                <input id="ea-website" bind:value={form.website} tabindex="-1" autocomplete="off" />
-              </div>
-              <button type="submit" class="auth-submit">Submit request</button>
-            </form>
-          {/if}
-        {/if}
-      </div>
-    </div>
-  {/if}
 
   <div class="auth-aside">
     <div class="aside-content">
@@ -430,12 +314,6 @@
         <div class="af"><span class="af-ico">A</span> Agents — called over an API; versioned, branched and cloned like code</div>
         <div class="af"><span class="af-ico">M</span> Memory — working, episodic, semantic and procedural, kept per agent</div>
         <div class="af"><span class="af-ico">G</span> Governance — sign-in per organisation, a role per project, every decision logged</div>
-      </div>
-      <div class="aside-cta">
-        <button type="button" class="cta-btn" onclick={openForm}>
-          Request Early Access <span class="cta-arrow">→</span>
-        </button>
-        <span class="cta-note">Invite-only during private beta.</span>
       </div>
     </div>
   </div>
@@ -569,101 +447,8 @@
   }
 
   /* Request Early Access modal */
-  .modal-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.45);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    z-index: 100;
-    animation: fade 0.15s ease;
-  }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
-  .modal {
-    position: relative;
-    width: 440px;
-    max-width: 100%;
-    max-height: 90vh;
-    overflow-y: auto;
-    background: var(--bg-surface);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 32px 32px 28px;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
-    animation: pop 0.15s ease;
-  }
   @keyframes pop { from { transform: translateY(8px) scale(0.98); opacity: 0; } to { transform: none; opacity: 1; } }
-  .modal-close {
-    position: absolute;
-    top: 14px; right: 16px;
-    width: 30px; height: 30px;
-    display: grid; place-items: center;
-    background: none;
-    border: none;
-    border-radius: 6px;
-    font-size: 22px;
-    line-height: 1;
-    color: var(--text-4);
-    cursor: pointer;
-    transition: background 0.15s, color 0.15s;
-  }
-  .modal-close:hover { background: var(--bg-subtle); color: var(--text-1); }
-  .modal h2 {
-    font-family: var(--font-serif);
-    font-size: 22px;
-    font-weight: 500;
-    letter-spacing: -0.02em;
-    margin-bottom: 6px;
-  }
-  .modal-sub { font-size: 13px; color: var(--text-3); margin-bottom: 22px; }
-  .modal form { margin-top: 4px; }
-  .modal textarea {
-    padding: 10px 14px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    font-size: 14px;
-    font-family: var(--font-sans);
-    background: var(--bg-surface);
-    resize: vertical;
-    transition: border-color 0.15s;
-  }
-  .modal textarea:focus {
-    outline: none;
-    border-color: var(--spec);
-    box-shadow: 0 0 0 2px var(--spec-bg);
-  }
-  .opt { color: var(--text-5); font-weight: 400; }
-  .ea-providers { display: flex; flex-direction: column; gap: 10px; }
-  .ea-btn {
-    display: flex; align-items: center; justify-content: center; gap: 12px;
-    height: 44px; padding: 0 16px;
-    background: var(--bg-surface); color: var(--text-1);
-    border: 1px solid var(--border); border-radius: var(--r-sm);
-    font: 500 14px var(--font-sans); cursor: pointer;
-    transition: background 0.15s, border-color 0.15s;
-  }
-  .ea-btn:hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--text-4); }
-  .ea-btn:disabled { opacity: 0.6; cursor: default; }
-  .ea-btn svg { width: 20px; height: 20px; flex: none; }
-  .ea-note { margin-top: 12px; font-size: 12px; color: var(--text-4); line-height: 1.5; }
-  .ea-or { display: flex; align-items: center; gap: 12px; margin: 20px 0 16px; font-size: 11.5px; color: var(--text-4); text-transform: uppercase; letter-spacing: 0.06em; }
-  .ea-or::before, .ea-or::after { content: ''; flex: 1; height: 1px; background: var(--border); }
-  .hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
-  .ea-wait { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--text-2); padding: 12px 0; }
-  .modal-success { text-align: center; padding: 12px 0 4px; }
-  .success-check {
-    width: 52px; height: 52px;
-    margin: 0 auto 16px;
-    display: grid; place-items: center;
-    background: var(--spec-bg, #eef4ff);
-    color: var(--spec);
-    border-radius: 50%;
-    font-size: 26px;
-    font-weight: 700;
-  }
-  .modal-success p { font-size: 14px; color: var(--text-2); line-height: 1.6; margin: 8px 0 22px; }
 
   /* Right aside */
   .auth-aside {
@@ -690,39 +475,6 @@
     margin-bottom: 28px;
   }
 
-  .aside-cta {
-    margin-top: 34px;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-  }
-  .cta-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    padding: 15px 30px;
-    background: var(--spec);
-    color: #fff;
-    font-family: inherit;
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    border: none;
-    border-radius: 10px;
-    text-decoration: none;
-    cursor: pointer;
-    box-shadow: 0 6px 20px var(--spec-bg), 0 1px 2px rgba(0,0,0,0.08);
-    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
-  }
-  .cta-btn:hover {
-    transform: translateY(-2px);
-    filter: brightness(1.05);
-    box-shadow: 0 10px 28px var(--spec-bg), 0 2px 6px rgba(0,0,0,0.12);
-  }
-  .cta-arrow { transition: transform 0.15s ease; }
-  .cta-btn:hover .cta-arrow { transform: translateX(3px); }
-  .cta-note { font-size: 12px; color: var(--text-4); }
 
   .aside-features { display: flex; flex-direction: column; gap: 12px; }
   .af {
@@ -783,11 +535,13 @@
   .sso-submit.primary:hover:not(:disabled) { opacity: .9; }
   .sso-actions { display: flex; align-items: center; gap: 14px; }
   .sso-actions .sso-submit { flex: 1; }
-  .phone-cta { display: none; }
-  @media (max-width: 768px) {
-    .phone-cta { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--border, #e5e1d8); }
-    .phone-cta .cta-btn { width: 100%; justify-content: center; }
-  }
+  .social { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+  .social-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 11px 14px; border-radius: 8px; border: 1px solid var(--border, #d9d4c8); background: var(--bg-surface, #fff); color: var(--text-1, #222); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .social-btn:hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--text-4); }
+  .social-btn:disabled { opacity: 0.6; cursor: default; }
+  .social-btn svg { width: 20px; height: 20px; flex: none; }
+  .social-note { margin-top: 12px; font-size: 12px; color: var(--text-4); line-height: 1.5; text-align: center; }
+  .link-btn.others { display: block; margin: 18px auto 0; font-size: 13px; }
   .sso-or { display: flex; align-items: center; gap: 10px; margin: 18px 0 6px; color: var(--text-3, #8a8578); font-size: 12px; }
   .sso-or::before, .sso-or::after { content: ''; flex: 1; height: 1px; background: var(--border, #e5e1d8); }
   .sso .field { margin-bottom: 10px; }

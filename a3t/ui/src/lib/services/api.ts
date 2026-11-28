@@ -462,6 +462,15 @@ export const releasesApi = {
   activate: (namespace: string, name: string, version: string) => projectFlow('flow_a3t_releases', { action: 'activate', namespace, name, version }),
 };
 
+/** A new person's first run (`a3t/flow_a3t_onboarding`): `start` gives someone
+ *  who signed up with Google, GitHub or LinkedIn their handle and their demo
+ *  project, and is a no-op for everyone else; it answers their onboarding. */
+export interface Onboarding { user_id: string; handle: string; project: string; step: string; created_at?: string }
+export const onboardingApi = {
+  start: (who: { email?: string; name?: string }) =>
+    projectFlow('flow_a3t_onboarding', { action: 'start', ...who }) as Promise<{ ok: boolean; data?: { onboarding: Onboarding | null; created?: boolean }; error?: string }>,
+};
+
 export const profileApi = {
   get: () => projectFlow('flow_a3t_profile', { action: 'get' }),
   claim: (handle: string, email?: string, name?: string) => projectFlow('flow_a3t_profile', { action: 'claim', handle, email, name }),
