@@ -1,0 +1,15 @@
+document:
+  dsl: 1.0.3
+  namespace: a3t-onboarding
+  name: flow_a3t_onboarding_hello
+  version: 1.0.0
+  metadata:
+    description: >
+      Your first flow. It takes a name and answers with a greeting. Run it from
+      the Studio with { "name": "Ada" }, then open the run in Executions to see
+      each step's input and output.
+do:
+- greet:
+    set:
+      greeting: '${ "Hello, " + ((.name // "") | if . == "" then "there" else . end) + "! This answer came from a flow." }'
+      at: '${ now | todate }'

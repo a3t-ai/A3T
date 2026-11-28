@@ -1,0 +1,16 @@
+[
+  {
+    "name": "trg_a3t_onboarding_ticket",
+    "description": "Sends a ticket to flow_a3t_onboarding_ticket. Call it with a signed POST (the trigger's page shows the secret and a curl example).",
+    "config": { "type": "webhook", "path": "/a3t-onboarding/ticket", "method": "POST", "secret": "template-only-every-seeded-copy-gets-its-own" },
+    "targets": [ { "type": "workflow", "namespace": "a3t-onboarding", "name": "flow_a3t_onboarding_ticket" } ],
+    "enabled": true
+  },
+  {
+    "name": "trg_a3t_onboarding_daily",
+    "description": "Runs flow_a3t_onboarding_hello every morning at 08:00 UTC. Paused: switch it on to see a scheduled run.",
+    "config": { "type": "cron", "expression": "0 8 * * *", "message": "{\"name\": \"schedule\"}" },
+    "targets": [ { "type": "workflow", "namespace": "a3t-onboarding", "name": "flow_a3t_onboarding_hello" } ],
+    "enabled": false
+  }
+]

@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_onboarding
-  version: 1.1.0
+  version: 1.2.0
   metadata:
     description: >
       A person's first run. The console calls { action: start } after every
@@ -10,9 +10,15 @@ document:
       (made from their email; they can change it later, flow_a3t_profile
       rename). Someone new — who signed up with Google, GitHub or LinkedIn:
       may build, is in no org and owns no project — also gets one project, the
-      personal demo project <handle>-demo, which only they see. For everyone
-      else start is a no-op after the handle. { action: get } answers the
-      state only.
+      personal demo project <handle>-demo, which only they see, filled for the
+      guided path: the sample flows and triggers of the template project
+      a3t-onboarding (registry seed: renamed to the project, webhooks get their
+      own secret) and the demo agent agent_<handle>_demo_helpdesk. FlowR runs
+      start as the person at their first sign-in; the console calls it again
+      after every sign-in. A set-up cut short (step "setup") carries on where
+      it stopped; one that is done (step "welcome" or later) is a no-op. For
+      everyone else start is a no-op after the handle. { action: get }
+      answers the state only.
       Input: { action: start | get, email?, name? }.
       Output: { ok, onboarding? (user_id, handle, project, step, created_at),
       created?, eligible?, error? }. The caller is $context._principal.
@@ -70,7 +76,7 @@ do:
 - route:
     switch:
     - known:
-        when: '${ ($context._state | length) > 0 }'
+        when: '${ ($context._state | length) > 0 and (($context._state[0].step // "") != "setup" or ($context._args.action // "get") != "start") }'
         then: known
     - get:
         when: '${ ($context._args.action // "get") != "start" }'
@@ -208,14 +214,47 @@ do:
     then: newcomer-check
 - newcomer-check:
     switch:
+    - resuming:
+        when: '${ ($context._state | length) > 0 }'
+        then: ensure-project
     - not-a-newcomer:
         when: '${ ($context._newcomer_role | not) or ($context._myorgs | length) > 0 or ($context._myprojects | length) > 0 }'
         then: not-eligible
     - default:
         then: make-project
 
-# ── the demo project, theirs alone ──
+# ── the demo project, theirs alone, and what goes in it ──
+# Recorded first (step "setup"), so a set-up cut short is carried on, not lost.
 - make-project:
+    call: lancedb
+    with:
+      operation: insert
+      table: onboarding
+      records:
+      - user_id: '${ $context._me }'
+        handle: '${ $context._handle }'
+        project: '${ $context._handle + "-demo" }'
+        step: setup
+        created_at: '${ now | todate }'
+      _resource: a3t/a3t-platform-db
+- ensure-project:
+    call: lancedb
+    with:
+      operation: query
+      table: projects
+      filter: namespace = "${ $context._handle }-demo"
+      limit: 1
+      _resource: a3t/a3t-platform-db
+    export:
+      as: '{_demo: .}'
+- has-project:
+    switch:
+    - there:
+        when: '${ ($context._demo | length) > 0 }'
+        then: seed
+    - default:
+        then: create-project
+- create-project:
     run:
       workflow:
         namespace: a3t
@@ -236,28 +275,121 @@ do:
         when: '${ ($context._project.ok // false) | not }'
         then: project-failed
     - default:
-        then: record
+        then: seed
 - project-failed:
     set:
       ok: false
       error: '${ "Your demo project could not be created: " + ($context._project.error // "unknown error") }'
     then: end
+# The sample flows and triggers, renamed to the project (only what is missing).
+- seed:
+    try:
+      do:
+      - seed-copy:
+          call: registry
+          with:
+            operation: seed
+            from: a3t-onboarding
+            to: '${ $context._handle + "-demo" }'
+          export:
+            as: '${ $context + {_seeded: .} }'
+    catch:
+      do:
+      - seed-failed:
+          set:
+            _problems: '${ ($context._problems // []) + ["samples: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+          export:
+            as: '${ $context + {_problems: ._problems} }'
+# The demo agent (an agent that is already there is left as it is).
+- agent-exists:
+    call: lancedb
+    with:
+      operation: query
+      table: agent_configs
+      filter: namespace = "${ $context._handle }-demo"
+      limit: 50
+      _resource: a3t/a3t-platform-db
+    export:
+      as: '{_agents: .}'
+- agent-route:
+    switch:
+    - there:
+        when: '${ $context._agents | map(select((.name // "") | endswith("_demo_helpdesk"))) | length > 0 }'
+        then: finish
+    - default:
+        then: agent
+- agent:
+    try:
+      do:
+      - agent-create:
+          run:
+            workflow:
+              namespace: a3t
+              name: flow_a3t_agent_control
+              input:
+                action: create
+                org_id: org-default
+                user_id: '${ $context._me }'
+                id: '${ "agt-" + $context._handle + "-demo" }'
+                name: helpdesk
+                project: '${ $context._handle + "-demo" }'
+                from: { kind: template, id: tmpl_a3t_agent }
+                mode: template
+                agent_mode: session
+                values:
+                  target: a3t/tmpl_a3t_agent
+                  llm_resource: a3t/claude-cli-max
+                  system_prompt: >-
+                    You are Helpdesk, the demo agent of a new A3T user. You answer
+                    customer questions for a small online shop: orders, refunds,
+                    accounts and outages. Be brief and friendly. Remember what a
+                    customer tells you (their name, their order) and use it later in
+                    the conversation. If asked about A3T itself, say you are an
+                    agent running on A3T and that the person who made you can change
+                    your instructions in the console under Agents.
+                resource_bindings: { llm: a3t/claude-cli-max }
+          export:
+            as: '${ $context + {_agent: .} }'
+    catch:
+      do:
+      - agent-failed:
+          set:
+            _problems: '${ ($context._problems // []) + ["demo agent: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+          export:
+            as: '${ $context + {_problems: ._problems} }'
+# Done: the guided path starts at its first step. With a problem, the record
+# stays at "setup" and the next start tries again.
+- finish:
+    switch:
+    - problems:
+        when: '${ ($context._problems // []) | length > 0 }'
+        then: unfinished
+    - default:
+        then: record
+- unfinished:
+    set:
+      ok: false
+      error: '${ "Your demo project is not complete yet; it will be finished at your next sign-in (" + ($context._problems | join("; ")) + ")." }'
+      onboarding:
+        user_id: '${ $context._me }'
+        handle: '${ $context._handle }'
+        project: '${ $context._handle + "-demo" }'
+        step: setup
+    then: end
 - record:
     call: lancedb
     with:
-      operation: insert
+      operation: update
       table: onboarding
-      records:
-      - user_id: '${ $context._me }'
-        handle: '${ $context._handle }'
-        project: '${ $context._handle + "-demo" }'
+      filter: user_id = "${ $context._me }"
+      values:
         step: welcome
-        created_at: '${ now | todate }'
       _resource: a3t/a3t-platform-db
 - done:
     set:
       ok: true
       created: true
+      seeded: '${ ($context._seeded // {}).added // [] }'
       onboarding:
         user_id: '${ $context._me }'
         handle: '${ $context._handle }'

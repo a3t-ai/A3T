@@ -199,6 +199,7 @@ mod tests {
             oidc_issuer: String::new(),
             oidc_client_id: String::new(),
             revoked: Arc::new(Revoked::default()),
+            storage: None,
         }
     }
 

@@ -129,6 +129,9 @@ pub struct AuthConfig {
     pub oidc_client_id: String,
     /// Sessions revoked by sign-out or refresh-token reuse (sessions.rs).
     pub revoked: Arc<crate::sessions::Revoked>,
+    /// The flow store, for the few runs sign-in starts itself (a newcomer's
+    /// onboarding, sso.rs). None where nothing is run (tests).
+    pub storage: Option<Arc<dyn flowr_ce::flowr_storage::StorageBackend>>,
 }
 
 /// Endpoints reachable without a bearer token.

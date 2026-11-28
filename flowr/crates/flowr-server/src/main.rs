@@ -274,6 +274,7 @@ async fn main() -> anyhow::Result<()> {
                     oidc_issuer: oidc_issuer.clone(),
                     oidc_client_id: oidc_client_id.clone(),
                     revoked: Arc::new(sessions::Revoked::default()),
+                    storage: Some(sec_storage.clone()),
                 });
                 sessions::spawn_upkeep(auth_config.clone());
 

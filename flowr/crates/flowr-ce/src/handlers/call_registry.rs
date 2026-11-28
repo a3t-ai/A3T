@@ -22,6 +22,22 @@
 //! ```
 //!
 //! The target must be empty. Execution history stays under the old name.
+//!
+//! `seed` fills a project from a template project (only those in [`SEEDS`]): every
+//! flow, resource and trigger is copied, with the template's name in both forms
+//! (`a3t-onboarding`, `a3t_onboarding`) replaced by the project's, in item names
+//! and inside them — `flow_a3t_onboarding_hello` in `ann-demo` becomes
+//! `flow_ann_demo_hello`. Items the project already has are left as they are, so
+//! seeding again only adds what is missing. The caller needs write access to the
+//! target; the template itself is never shown to them (A3T's onboarding uses it).
+//!
+//! ```yaml
+//! call: registry
+//! with:
+//!   operation: seed
+//!   from: a3t-onboarding
+//!   to: ann-demo
+//! ```
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -358,6 +374,77 @@ async fn copy_item(storage: &dyn StorageBackend, principal: &flowr_policy::Princ
     }
 }
 
+/// Template projects `seed` may copy from.
+pub const SEEDS: &[&str] = &["a3t-onboarding"];
+
+/// `text` with the template's name, in its dash and underscore forms, replaced by the target's.
+fn seed_rename(text: &str, from: &str, to: &str) -> String {
+    text.replace(&from.replace('-', "_"), &to.replace('-', "_")).replace(from, to)
+}
+
+fn seed_rename_json(v: &Value, from: &str, to: &str) -> Value {
+    match v {
+        Value::String(s) => Value::String(seed_rename(s, from, to)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| seed_rename_json(x, from, to)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), seed_rename_json(x, from, to))).collect()),
+        other => other.clone(),
+    }
+}
+
+async fn seed_project(storage: &dyn StorageBackend, principal: &flowr_policy::Principal, from: &str, to: &str) -> std::result::Result<Value, String> {
+    if !SEEDS.contains(&from) {
+        return Err(format!("'{from}' is not a template project"));
+    }
+    if to.is_empty() || to == from {
+        return Err("`to` must be another project".into());
+    }
+    let g = flowr_policy::namespace::namespace_guard();
+    if g.enforcing() && g.access(principal, to).await < flowr_policy::namespace::NsAccess::Write {
+        return Err(format!("seeding '{to}' needs write access there"));
+    }
+    let (mut added, mut kept) = (Vec::new(), Vec::new());
+    for f in storage.workflows().list(from).await.map_err(|e| e.to_string())? {
+        let name = seed_rename(&f.name, from, to);
+        if storage.workflows().get(to, &name).await.is_ok() { kept.push(format!("flow {name}")); continue; }
+        let rec = storage.workflows().get(from, &f.name).await.map_err(|e| e.to_string())?;
+        let yaml = seed_rename(&rec.raw_yaml, from, to);
+        let mut copy = WorkflowRecord::from_yaml_owned(&yaml, Some(principal.id().to_string())).map_err(|e| format!("flow {}: {e}", f.name))?;
+        copy.metadata.enabled = rec.metadata.enabled;
+        storage.workflows().register(copy).await.map_err(|e| e.to_string())?;
+        added.push(format!("flow {name}"));
+    }
+    for r in storage.resources().list(from).await.map_err(|e| e.to_string())? {
+        let name = seed_rename(&r.name, from, to);
+        if storage.resources().get(to, &name).await.is_ok() { kept.push(format!("resource {name}")); continue; }
+        let full = storage.resources().get(from, &r.name).await.map_err(|e| e.to_string())?;
+        let mut copy = Resource::new(name.clone(), full.type_ref.clone(), seed_rename_json(&full.config, from, to)).with_namespace(to);
+        copy.tags = full.tags.clone();
+        copy.description = full.description.as_deref().map(|d| seed_rename(d, from, to));
+        storage.resources().create(copy).await.map_err(|e| e.to_string())?;
+        added.push(format!("resource {name}"));
+    }
+    let have: Vec<String> = storage.triggers().list(Some(to)).await.map_err(|e| e.to_string())?
+        .iter().filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from)).collect();
+    for t in storage.triggers().list(Some(from)).await.map_err(|e| e.to_string())? {
+        let mut copy = seed_rename_json(&t, from, to);
+        let name = copy.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        if have.contains(&name) { kept.push(format!("trigger {name}")); continue; }
+        if let Some(o) = copy.as_object_mut() {
+            o.remove("id");
+            o.insert("namespace".into(), json!(to));
+        }
+        // A webhook's signing secret is the project's own, never the template's
+        // (every seeded project would otherwise accept the others' calls).
+        if copy.pointer("/config/secret").is_some_and(|v| !v.is_null()) {
+            copy["config"]["secret"] = json!(format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
+        }
+        storage.triggers().create(copy).await.map_err(|e| e.to_string())?;
+        added.push(format!("trigger {name}"));
+    }
+    info!(%from, %to, added = added.len(), kept = kept.len(), "project seeded");
+    Ok(json!({ "from": from, "to": to, "added": added, "kept": kept }))
+}
+
 #[async_trait]
 impl TaskHandler for RegistryHandler {
     fn task_type(&self) -> &str {
@@ -380,6 +467,13 @@ impl TaskHandler for RegistryHandler {
                     .map_err(|e| RuntimeError::task_failed(&task.name, e))
             }
             // Publish into an exposed project, or clone something exposed.
+            "seed" => {
+                let store = storage(ctx)?;
+                seed_project(store.as_ref(), &ctx.principal, &s("from"), &s("to"))
+                    .await
+                    .map(TaskResult::new)
+                    .map_err(|e| RuntimeError::task_failed(&task.name, e))
+            }
             "copy" => {
                 let store = storage(ctx)?;
                 let item = { let n = s("name"); if n.is_empty() { s("id") } else { n } };
@@ -514,6 +608,21 @@ impl TaskHandler for RegistryHandler {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn seed_renames_both_forms_of_the_template() {
+        let yaml = "document:\n  namespace: a3t-onboarding\n  name: flow_a3t_onboarding_hello\ndo:\n- call:\n    run:\n      workflow: { namespace: a3t-onboarding, name: flow_a3t_onboarding_broken }\n";
+        let out = super::seed_rename(yaml, "a3t-onboarding", "ann-lee-demo");
+        assert!(out.contains("namespace: ann-lee-demo"));
+        assert!(out.contains("name: flow_ann_lee_demo_hello"));
+        assert!(out.contains("name: flow_ann_lee_demo_broken"));
+        assert!(!out.contains("onboarding"));
+        let t = serde_json::json!({ "name": "trg_a3t_onboarding_daily", "targets": [{ "namespace": "a3t-onboarding", "name": "flow_a3t_onboarding_hello" }] });
+        let r = super::seed_rename_json(&t, "a3t-onboarding", "ann-demo");
+        assert_eq!(r["name"], "trg_ann_demo_daily");
+        assert_eq!(r["targets"][0]["namespace"], "ann-demo");
+        assert_eq!(r["targets"][0]["name"], "flow_ann_demo_hello");
+    }
     use super::rewrite_refs;
 
     #[test]

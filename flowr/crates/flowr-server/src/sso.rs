@@ -420,6 +420,11 @@ pub async fn callback_handler(Extension(config): Extension<Arc<AuthConfig>>, Que
     }
 
     let role = crate::auth_routes::pick_role(&realm_roles);
+    // Someone signing in with Google, GitHub or LinkedIn: their first run is set
+    // up now, as them, before they reach the console (a no-op once done).
+    if home.is_none() && is_social(&via) {
+        onboard(&config, &sub, &role, &email, &name).await;
+    }
     // How they signed in: through the org's own provider (if it is one), with
     // a second factor when the token's `amr` says so, and their groups.
     let amr = strings(claims.get("amr"));
@@ -473,6 +478,28 @@ pub async fn token_handler(Extension(config): Extension<Arc<AuthConfig>>, Json(b
     }
     info!(user = %h.sub, email = %h.email, "sso: editor signed in");
     crate::auth_routes::issue_session(&config, (h.sub, h.org, h.role, h.email, h.name), h.si).await
+}
+
+/// How long sign-in waits for a newcomer's set-up before going on to the console
+/// (which calls the flow again and finishes whatever is left).
+const ONBOARD_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Run `a3t/flow_a3t_onboarding` { action: start } as the person: a handle for
+/// anyone without one; for someone new, the personal demo project with its
+/// samples and demo agent. A failure is logged, never in the way of signing in.
+async fn onboard(config: &AuthConfig, user: &str, role: &str, email: &str, name: &str) {
+    let Some(storage) = config.storage.clone() else { return };
+    let who = flowr_policy::Principal::human(user.to_string(), flowr_policy::roles::canonicalize(role));
+    let args = json!({ "namespace": "a3t", "name": "flow_a3t_onboarding", "input": { "action": "start", "email": email, "name": name } });
+    let run = flowr_mcp_core::tools::dispatch_tool_call(storage.as_ref(), &who, "execute_flow", Some(args));
+    match tokio::time::timeout(ONBOARD_WAIT, run).await {
+        Ok(r) if r.is_error != Some(true) => info!(user = %user, "sso: onboarding run"),
+        Ok(r) => {
+            let text: String = r.content.iter().map(|c| match c { flowr_mcp_core::protocol::ToolContent::Text { text } => text.as_str() }).collect::<Vec<_>>().join(" ");
+            warn!(user = %user, error = %text.chars().take(300).collect::<String>(), "sso: onboarding failed; the console will try again");
+        }
+        Err(_) => warn!(user = %user, "sso: onboarding still running at sign-in; the console will carry on"),
+    }
 }
 
 /// Rewrite the membership made at sign-in; an invite (any row not made by
