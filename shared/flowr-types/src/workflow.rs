@@ -176,10 +176,13 @@ impl WorkflowMetadata {
     }
 
     pub fn from_document(doc: &swf_parser::Document) -> Self {
-        Self {
+        let mut m = Self {
             dsl: Some(doc.dsl.clone()),
             ..Self::new(&doc.namespace, &doc.name, &doc.version)
-        }
+        };
+        m.title = doc.title.clone().filter(|t| !t.trim().is_empty());
+        if m.description.is_none() { m.description = doc.summary.clone(); }
+        m
     }
 
     /// Record who created this. Called at the write path, which is the only
@@ -206,4 +209,7 @@ pub struct WorkflowSummary {
     pub version: String,
     pub enabled: bool,
     pub step_count: usize,
+    /// Its `document.title`: what people read (a3t/NAMING.md)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }

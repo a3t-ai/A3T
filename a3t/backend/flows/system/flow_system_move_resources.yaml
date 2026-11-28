@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_move_resources
-  version: 1.0.0
+  version: 1.0.1
+  title: Move resources
   metadata:
     description: >
       Move resources between namespaces as stored — secret values never leave

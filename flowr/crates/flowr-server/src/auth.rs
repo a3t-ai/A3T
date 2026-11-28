@@ -116,7 +116,7 @@ pub struct AuthConfig {
     /// A3T platform database path (for user lookups)
     pub a3t_db_path: String,
     /// Where `users` is read and written: the embedded LanceDB at `a3t_db_path`, or
-    /// ADB platform tables when `a3t/a3t-platform-db` says so (ADB stage G) —
+    /// ADB platform tables when `a3t/db_a3t_platform` says so (ADB stage G) —
     /// looked up per login, so switching (Settings) needs no restart.
     pub platform: flowr_ce::platform_db::PlatformSource,
     /// Canonical external URL of this MCP server (e.g. https://console.a3t.io).

@@ -101,7 +101,7 @@
       });
       // Default the selection to the system-default agent (else the stored one, else first).
       if (!selectedAgent || !agents.some(a => a.id === selectedAgent)) {
-        const def = agents.find(a => a.system_default) ?? agents.find(a => a.id === 'agt-default') ?? agents[0];
+        const def = agents.find(a => a.system_default) ?? agents.find(a => a.id === 'agent_a3t_assistant') ?? agents[0];
         if (def) selectedAgent = def.id;
       }
     }

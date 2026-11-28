@@ -4,7 +4,7 @@
 // and their checks, so only RECALL is sent.
 import { execFlow } from '$lib/services/api';
 
-export const MEMORY_RESOURCE = 'a3t/adb';
+export const MEMORY_RESOURCE = 'a3t/db_a3t_adb';
 export type Kind = 'WORKING' | 'EPISODIC' | 'SEMANTIC' | 'PROCEDURAL';
 export const KINDS: { k: Kind; label: string; what: string }[] = [
   { k: 'WORKING', label: 'Working', what: 'what it holds for the task at hand' },

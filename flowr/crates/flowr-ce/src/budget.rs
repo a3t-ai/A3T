@@ -117,11 +117,11 @@ fn local_call(key_id: &str, per_minute: u64) -> Result<(), String> {
 /// counted across every FlowR.
 pub async fn key_call(s: &dyn StorageBackend, key_id: &str, per_minute: u64) -> Result<(), String> {
     local_call(key_id, per_minute)?;
-    use crate::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+    use crate::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
     static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static SWEPT: Mutex<Option<Instant>> = Mutex::new(None);
     let minute = (chrono::Utc::now().timestamp() / 60).to_string();
-    let db = crate::platform_db::open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = crate::platform_db::open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     if !READY.load(std::sync::atomic::Ordering::Relaxed) {
         let schema: serde_json::Map<String, serde_json::Value> = ["id", "key_id", "minute"].iter().map(|c| (c.to_string(), serde_json::json!("string"))).collect();
         if db.create_table(KEY_CALLS, Some(&schema), "create_if_not_exists").await.is_ok() {

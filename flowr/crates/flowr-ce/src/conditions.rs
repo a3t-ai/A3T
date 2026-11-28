@@ -14,7 +14,7 @@ use flowr_storage::StorageBackend;
 use serde_json::{json, Map, Value};
 use tracing::warn;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 
 pub const COUNTS: &str = "policy_counts";
 const COUNT_COLUMNS: [&str; 4] = ["rule", "subject", "at_ms", "id"];
@@ -58,7 +58,7 @@ impl Conditions {
     }
 
     async fn db(&self) -> Result<Arc<dyn crate::platform_db::PlatformDb>, String> {
-        let db = crate::platform_db::open_platform_db(self.storage.as_ref(), Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = crate::platform_db::open_platform_db(self.storage.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
         let schema: Map<String, Value> = COUNT_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(COUNTS, Some(&schema), "create_if_not_exists").await?;
         Ok(db)
@@ -207,7 +207,7 @@ pub fn spawn_sweep(storage: Arc<dyn StorageBackend>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
-            let db = crate::platform_db::open_platform_db(storage.as_ref(), Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+            let db = crate::platform_db::open_platform_db(storage.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
             let cut = format!("{:015}", now_ms() - 86_400_000);
             if let Err(e) = db.delete(COUNTS, &format!("at_ms < {} AND subject NOT LIKE 'first:%'", sql_quote(&cut))).await {
                 warn!(error = %e, "policy counts: old rows not swept");

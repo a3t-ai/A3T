@@ -126,7 +126,7 @@ try {
     return Array.isArray(r.out) ? r.out : (r.out?.rows ?? r.out?.data ?? []);
   };
   await must('create_resource', { namespace: 'a3t', name: 'adb', type_ref: 'adb', config: { url: adbUrl, flight_url: flightUrl } });
-  await must('create_resource', { namespace: 'a3t', name: 'a3t-platform-db', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
+  await must('create_resource', { namespace: 'a3t', name: 'db_a3t_platform', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
   await must('create_resource', { namespace: 'a3t', name: 'claude-cli-max', type_ref: 'llm', config: { provider: 'openai', api_url: `http://127.0.0.1:${llmPort}`, api_key: 'stub', model: 'stub' } });
   for (const f of ['system/flow_system_base.yaml', 'system/flow_system_error_handler.yaml', 'system/flow_system_agent_turn.yaml', 'system/tmpl_system_agent_engine.yaml',
                    'system/flow_system_agent_control_install.yaml', 'a3t/flow_a3t_agent_control.yaml', 'a3t/flow_a3t_agents.yaml', 'a3t/flow_a3t_templates.yaml',
@@ -186,9 +186,9 @@ ${tableStep('create-agent-shares')}
 
   // ── a user agent through the control-plane agent, then its data plane ──
   t = await rest('POST', '/agents/agent_a3t_agents/tools/tool_a3t_agent_create', { org_id: 'org-default', user_id: 'test', id: 'agt-e2e', name: 'e2e-agent', project: 'default',
-    from: { kind: 'template', id: 'tmpl_a3t_agent' }, values: { system_prompt: 'You are e2e.', llm_resource: 'a3t/claude-cli-max', mcp_servers: [] }, resource_bindings: { llm: 'a3t/claude-cli-max' } });
+    from: { kind: 'template', id: 'tmpl_a3t_agent' }, values: { system_prompt: 'You are e2e.', llm_resource: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [] }, resource_bindings: { llm: 'a3t/llm_a3t_claude_cli_max' } });
   check('control plane: tool_a3t_agent_create makes a user agent', t.status === 200 && t.body?.output?.agent?.id === 'agt-e2e', JSON.stringify(t).slice(0, 400));
-  t = await rest('POST', '/agents/agent_a3t_agents/tools/tool_a3t_agent_update', { org_id: 'org-default', id: 'agt-e2e', timestamp: 'x', data: { name: 'e2e-agent', template_id: 'tmpl_a3t_agent', template_version: '1.0.0', mode: 'session', variables: JSON.stringify({ system_prompt: 'You are e2e, changed.', llm_resource: 'a3t/claude-cli-max', mcp_servers: [] }), resource_bindings: '{"llm":"a3t/claude-cli-max"}', namespace: 'default', status: 'draft' } });
+  t = await rest('POST', '/agents/agent_a3t_agents/tools/tool_a3t_agent_update', { org_id: 'org-default', id: 'agt-e2e', timestamp: 'x', data: { name: 'e2e-agent', template_id: 'tmpl_a3t_agent', template_version: '1.0.0', mode: 'session', variables: JSON.stringify({ system_prompt: 'You are e2e, changed.', llm_resource: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [] }), resource_bindings: '{"llm":"a3t/llm_a3t_claude_cli_max"}', namespace: 'default', status: 'draft' } });
   check('control plane: tool_a3t_agent_update changes its config', t.status === 200, JSON.stringify(t).slice(0, 300));
   const chat = await fetch(`${url}/chat`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${BEARER}` }, body: JSON.stringify({ session_id: 'agt-e2e:s1', message: 'Who are you?', namespace: 'a3t', name: 'tmpl_a3t_agent' }) });
   const stream = await chat.text();

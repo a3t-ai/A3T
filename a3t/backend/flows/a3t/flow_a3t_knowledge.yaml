@@ -1,7 +1,7 @@
 # A3T Knowledge Graph — RotatE over ConceptNet triples (LanceDB).
 # Consolidated flow routed by .input.action, matching the other a3t-* CRUD flows.
 # Backed by the call:rotate task handler against a KG database: input.kg names
-# it (a LanceDB resource, project/name); a3t/a3t-kg-db when it is not given.
+# it (a LanceDB resource, project/name); a3t/db_a3t_kg when it is not given.
 #
 # Actions:
 #   ingest        — add ConceptNet triples (creates entities/relations on the fly)
@@ -17,13 +17,14 @@
 #   from_semantic — build the graph from a SEMANTIC space on ADB: each fact's
 #                   subject → predicate → object becomes a triple (confidence as
 #                   its weight), then RotatE trains over it. ADB stays the source
-#                   of truth; a3t-kg-db holds the derived embeddings.
-#                   { namespace (default a3t-usage), resource? (a3t/adb), limit?, epochs?, train? }
+#                   of truth; db_a3t_kg holds the derived embeddings.
+#                   { namespace (default a3t-usage), resource? (a3t/db_a3t_adb), limit?, epochs?, train? }
 document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_knowledge
-  version: 1.2.1
+  version: 1.2.2
+  title: Knowledge
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -73,7 +74,7 @@ do:
       operation: ingest
       triples: ${ .input.triples }
       dim: ${ .input.dim // 256 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - train:
@@ -84,7 +85,7 @@ do:
       lr: ${ .input.lr // 0.001 }
       gamma: ${ .input.gamma // 12.0 }
       neg_samples: ${ .input.neg_samples // 8 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - score:
@@ -95,7 +96,7 @@ do:
       relation: ${ .input.relation }
       tail: ${ .input.tail }
       gamma: ${ .input.gamma // 12.0 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - predict-tail:
@@ -106,7 +107,7 @@ do:
       relation: ${ .input.relation }
       limit: ${ .input.limit // 10 }
       gamma: ${ .input.gamma // 12.0 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - predict-head:
@@ -117,7 +118,7 @@ do:
       tail: ${ .input.tail }
       limit: ${ .input.limit // 10 }
       gamma: ${ .input.gamma // 12.0 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - neighbors:
@@ -126,7 +127,7 @@ do:
       operation: neighbors
       entity: ${ .input.entity }
       limit: ${ .input.limit // 10 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - lookup:
@@ -137,7 +138,7 @@ do:
       relation: ${ .input.relation }
       tail: ${ .input.tail }
       limit: ${ .input.limit // 100 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - entities:
@@ -147,14 +148,14 @@ do:
       query: ${ .input.query }
       limit: ${ .input.limit // 100 }
       offset: ${ .input.offset // 0 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - relations:
     call: rotate
     with:
       operation: relations
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - stats:
@@ -163,14 +164,14 @@ do:
       operation: stats
       sample: ${ .input.sample // 2000 }
       max_edges: ${ .input.max_edges // 8000 }
-      _resource: '${ .input.kg // "a3t/a3t-kg-db" }'
+      _resource: '${ .input.kg // "a3t/db_a3t_kg" }'
     then: end
 
 - from-semantic:
     set:
       _ns: '${ (.input.namespace // "a3t-usage") | tostring }'
-      _kg: '${ .input.kg // "a3t/a3t-kg-db" }'
-      _res: '${ .input.resource // "a3t/adb" }'
+      _kg: '${ .input.kg // "a3t/db_a3t_kg" }'
+      _res: '${ .input.resource // "a3t/db_a3t_adb" }'
       _lim: '${ .input.limit // 5000 }'
       _epochs: '${ .input.epochs // 300 }'
       _train: '${ .input.train // true }'

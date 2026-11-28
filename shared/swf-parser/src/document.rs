@@ -67,6 +67,14 @@ pub struct Document {
     /// Workflow version
     #[serde(default = "default_version")]
     pub version: String,
+
+    /// What people read (CNCF SWF `document.title`; A3T's display name, a3t/NAMING.md)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+
+    /// A line on what it does (CNCF SWF `document.summary`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 fn default_namespace() -> String {

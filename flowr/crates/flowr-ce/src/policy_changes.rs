@@ -29,7 +29,7 @@ use serde_json::{json, Map, Value};
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 use crate::platform_db::{open_platform_db, PlatformDb};
 
 pub const SETTINGS: &str = "org_policy_settings";
@@ -70,7 +70,7 @@ pub fn routes() -> Router<Arc<dyn StorageBackend>> {
 }
 
 async fn db(s: &dyn StorageBackend) -> Result<Arc<dyn PlatformDb>, String> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     for (t, cols) in [(SETTINGS, &SETTINGS_COLUMNS[..]), (CHANGES, &CHANGE_COLUMNS[..]), (GOVERNANCE, &GOVERNANCE_COLUMNS[..])] {
         let schema: Map<String, Value> = cols.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(t, Some(&schema), "create_if_not_exists").await?;
@@ -182,7 +182,7 @@ async fn apply_agent_update(s: &dyn StorageBackend, principal: &Principal, paylo
     if filter.is_empty() || values.is_empty() {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "the held change has no filter or values"));
     }
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let before = query_platform_table(s, "agent_configs", Some(filter.to_string()), 1).await.ok().and_then(|r| r.into_iter().next());
     db.update("agent_configs", filter, &values).await.map_err(internal)?;
     if let Some(b) = before {

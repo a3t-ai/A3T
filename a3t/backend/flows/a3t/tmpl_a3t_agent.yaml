@@ -2,7 +2,8 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_agent
-  version: '4.7.0'
+  version: '4.7.1'
+  title: Chat agent
   metadata:
     description: >
       A3T chat: every message from the console's AI Chat and from an agent's Chat
@@ -47,7 +48,7 @@ do:
                 table: agent_configs
                 filter: '${ "id = ''" + $context._agent_id + "''" }'
                 limit: 1
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
               export:
                 as: '${ $context + {_row: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
         catch:
@@ -60,7 +61,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: a3t/tmpl_a3t_agent
-                      version: 4.7.0
+                      version: 4.7.1
                       run_id: '${ (($workflow // {}).id // "") | tostring }'
                       principal: '${ (($context._principal // {}).user // "") | tostring }'
                       step: load_agent
@@ -78,7 +79,7 @@ do:
                 table: agent_memory
                 filter: '${ "agent_id = ''" + $context._agent_id + "''" }'
                 limit: 1
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
               export:
                 as: '${ $context + {_space: ((if type == "array" then . else [] end) | .[0] // {} | .namespace // null)} }'
       catch:
@@ -112,12 +113,12 @@ do:
   # own permissions gate every server and tool.
   - ceiling:
       set:
-        _max_mcp: '${ if $context._row != null then ($context._vars.mcp_servers // ["a3t/agent-flows"]) else null end }'
+        _max_mcp: '${ if $context._row != null then ($context._vars.mcp_servers // ["a3t/mcp_a3t_agent_flows"]) else null end }'
         _max_tools: >-
           ${ if $context._row != null and ($context._vars.enabled_tools | type) == "array"
              then ($context._vars.enabled_tools + (if (($context._in.ui_context // {}) | (.text // .draft_text)) != null then ["propose_edit"] else [] end))
              else null end }
-        _own_llm: '${ if $context._row != null then ($context._rb.llm // $context._vars.llm_resource // "a3t/claude-cli-max") else null end }'
+        _own_llm: '${ if $context._row != null then ($context._rb.llm // $context._vars.llm_resource // "a3t/llm_a3t_claude_cli_max") else null end }'
       export:
         as: '${ $context + . }'
 
@@ -146,8 +147,8 @@ do:
           ${ {
               system_prompt: ($context._vars.system_prompt // $context._vars.instructions
                 // "You are the A3T assistant, inside the A3T console. A3T runs AI agents: templates are their code (CNCF Serverless Workflow flows on the FlowR engine), agents are templates with their own values, released and called by other apps over REST, MCP or A2A. Their memory is ADB.\n\nHelp the user build, inspect and operate agents, flows, triggers and resources. Use your tools to read the real state instead of guessing. Propose changes to flows as YAML for the user to review rather than saving behind their back, unless they ask you to. Be concise."),
-              llm_resource: ($context._own_llm // $context._in.llm_resource // "a3t/claude-cli-max"),
-              mcp_servers: ($context._in.mcp_servers // $context._max_mcp // ["a3t/agent-flows"]),
+              llm_resource: ($context._own_llm // $context._in.llm_resource // "a3t/llm_a3t_claude_cli_max"),
+              mcp_servers: ($context._in.mcp_servers // $context._max_mcp // ["a3t/mcp_a3t_agent_flows"]),
               temperature: ($context._vars.temperature // 0.4),
               max_iterations: ($context._vars.max_iterations // 10),
               memory_namespace: ($context._space // $context._agent_id // "a3t-assistant")

@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_projects
-  version: 1.2.0
+  version: 1.2.1
+  title: Projects
   metadata:
     description: >
       Projects: a namespace owned by a user (<handle>-<project>) or an org
@@ -51,7 +52,7 @@ do:
       operation: query
       table: projects
       limit: 5000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_projects: .}'
 - load-my-orgs:
@@ -61,7 +62,7 @@ do:
       table: org_members
       filter: user_id = "${ $context._me }"
       limit: 1000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_myorgs: .}'
 - load-my-profile:
@@ -71,7 +72,7 @@ do:
       table: profiles
       filter: user_id = "${ $context._me }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_profile: .}'
 - load-orgs:
@@ -80,7 +81,7 @@ do:
       operation: query
       table: orgs
       limit: 1000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     # One row per org id (an install may have seeded one twice).
     export:
       as: '{_orgs: (group_by(.id) | map(sort_by(.created_at) | .[0]))}'
@@ -292,7 +293,7 @@ do:
         created_by: '${ $context._me }'
         created_at: '${ now | todate }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - created:
     set:
       ok: true
@@ -365,7 +366,7 @@ do:
              | tojson }
         policy: '${ ($context._args.policy // $context._mine.policy) | tojson }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - updated:
     set:
       ok: true
@@ -410,7 +411,7 @@ do:
       operation: delete
       table: projects
       filter: namespace = "${ $context._mine.namespace }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - deleted:
     set:
       ok: true
@@ -491,7 +492,7 @@ do:
         owner: '${ $context._to_org.slug }'
         owner_id: '${ $context._to_org.id }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - moved:
     set:
       ok: true

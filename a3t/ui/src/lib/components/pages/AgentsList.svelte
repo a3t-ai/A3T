@@ -19,7 +19,7 @@
   import AgentMemory from '$lib/components/agent/AgentMemory.svelte';
   import AgentCode from '$lib/components/agent/AgentCode.svelte';
   import SwipeStrip from '$lib/components/shared/SwipeStrip.svelte';
-  import { agentName } from '$lib/components/agent/agentData';
+  import { agentName, chatTrigger } from '$lib/components/agent/agentData';
   import AgentSetup from '$lib/components/agent/AgentSetup.svelte';
   import AgentPolicies from '$lib/components/agent/AgentPolicies.svelte';
   import AgentSecurity from '$lib/components/agent/AgentSecurity.svelte';
@@ -150,7 +150,7 @@
   let newAgent = $state({
     name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
     mode: 'session', target: '', ep_path: '',
-    llm: 'a3t/claude-cli-max', mcp_servers: [] as string[], enabled_tools: null as string[] | null,
+    llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [] as string[], enabled_tools: null as string[] | null,
   });
   let creating = $state(false);
   const newTplFacts = $derived(readTemplate(templates.find((t) => t.id === newAgent.template_id)?.spec_yaml));
@@ -159,7 +159,7 @@
     selected = '';
     newAgent = {
       name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
-      mode: 'session', target: '', ep_path: '', llm: 'a3t/claude-cli-max', mcp_servers: [], enabled_tools: null,
+      mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null,
     };
     creatingNew = true;
     propNode = 'identity';
@@ -302,7 +302,7 @@
     const full = agentName(newAgent.namespace, newAgent.name);
     if (allAgents.some((a) => a.name === full)) { error = `There is already an agent called ${full}.`; return; }
     creating = true;
-    const id = `agt-${crypto.randomUUID().slice(0, 8)}`;
+    const id = full;   // the id is the name (a3t/NAMING.md)
     const target = newAgent.target || 'a3t/tmpl_a3t_agent';
     // Endpoint: selected existing trigger path, else auto /agent/{id}/chat (created below).
     const usingExisting = !!newAgent.ep_path && triggerOptions.some(t => t.value === newAgent.ep_path);
@@ -323,7 +323,7 @@
       if (!usingExisting) {
         const [tns, tname] = target.includes('/') ? [target.split('/')[0], target.split('/').slice(1).join('/')] : ['a3t', target];
         await mcpCall('create_trigger', {
-          name: `agent-${id}-chat`, namespace: newAgent.namespace,
+          id: chatTrigger(id), name: chatTrigger(id), namespace: newAgent.namespace,
           config: { type: 'webhook', path: epPath },
           targets: [{ type: 'workflow', namespace: tns, name: tname }],
           enabled: true,
@@ -331,7 +331,7 @@
         await loadTriggerOptions();
       }
       creatingNew = false;
-      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/claude-cli-max', mcp_servers: [], enabled_tools: null };
+      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null };
       await loadAgents();
       keepNewKey(res.data);
       selectAgent(id);
@@ -359,7 +359,7 @@
     const tr = await mcpCall('list_triggers', {});
     let d: any = tr.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = []; } }
     const list: any[] = Array.isArray(d) ? d : (d?.triggers ?? []);
-    const trig = list.find((t) => t?.name === `agent-${a.id}-chat`) ?? list.find((t) => t?.config?.path === ep && t?.name?.startsWith('agent-'));
+    const trig = list.find((t) => t?.name === chatTrigger(a.id)) ?? list.find((t) => t?.config?.path === ep);
     const left: string[] = [];
     if (trig?.id) { const r = await mcpCall('delete_trigger', { id: trig.id }); if (!r.ok) left.push(`its endpoint ${ep}`); }
     // Its own canvas (made for it, bound by agentRef) — never a shared profile.
@@ -402,7 +402,7 @@
     const full = agentName(project, name);
     if (!full) return 'Use letters or digits.';
     if (allAgents.some((a) => a.name === full)) return `There is already an agent called ${full}.`;
-    const id = `agt-${crypto.randomUUID().slice(0, 8)}`;
+    const id = full;   // the id is the name (a3t/NAMING.md)
     const src = parseJson(agent.variables ?? '') || {};
     // Made by the control plane (agent_a3t_agents, tool_a3t_agent_create): its record
     // from the source's, the relation (Lineage), its history and its memory space.
@@ -417,7 +417,7 @@
     const target = src.target || 'a3t/tmpl_a3t_agent';
     const [tns, ...tname] = target.includes('/') ? target.split('/') : ['a3t', target];
     const t = await mcpCall('create_trigger', {
-      name: `agent-${id}-chat`, namespace: project, config: { type: 'webhook', path: epPath },
+      id: chatTrigger(id), name: chatTrigger(id), namespace: project, config: { type: 'webhook', path: epPath },
       targets: [{ type: 'workflow', namespace: tns, name: tname.join('/') }], enabled: true,
     });
     makeKind = null;

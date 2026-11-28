@@ -32,7 +32,7 @@ New trigger opens a five-step form: **Details**, **On**, **Send**, **YAML**, **T
 |---|---|---|
 | **Webhook** | **Path** (e.g. `/acme/refund`) | When a caller POSTs JSON to `https://<your A3T address>/webhook<path>`. A token (`Authorization: Bearer <token>`) is optional: with one, the runs act as that person; without one, as the trigger service. A path with no trigger answers 404 |
 | **Schedule** | A cron expression (e.g. `*/5 * * * *`, every five minutes), a time zone (e.g. `UTC`) and an optional message, which becomes the event's `message` | On every tick. Each tick runs each target once, even with several copies of FlowR |
-| **ADB topic** | The ADB resource (e.g. `a3t/adb`) and the topic (e.g. `orders`) | For each message published to the topic |
+| **ADB topic** | The ADB resource (e.g. `a3t/db_a3t_adb`) and the topic (e.g. `orders`) | For each message published to the topic |
 | **Platform event** | The event type (e.g. `system.workflow.completed`) | When A3T emits that event |
 
 Every source makes the same **event**, and that is what the mappings read:

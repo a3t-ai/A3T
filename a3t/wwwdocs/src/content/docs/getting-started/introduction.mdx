@@ -167,7 +167,7 @@ do:
         query: RECALL FROM EPISODIC WHERE host = $host LIMIT 5 RETURN alert, outcome
         variables:
           host: ${ $context.alert.host }
-        _resource: a3t/adb
+        _resource: a3t/db_a3t_adb
       export:
         as: '${ $context + {history: .} }'
 
@@ -176,7 +176,7 @@ do:
       with:
         # Values in STORE are built with an expression; @json quotes them safely.
         query: '${ "STORE INTO EPISODIC (host = " + ($context.alert.host | @json) + ", alert = " + ($context.alert.type | @json) + ", outcome = \"open\") TTL 90d" }'
-        _resource: a3t/adb
+        _resource: a3t/db_a3t_adb
 
   - result:
       set:
@@ -210,7 +210,7 @@ do:
           STORE INTO SEMANTIC (key = "beaconing",
             content = "Regular outbound calls to one IP. Isolate the host and open an incident.")
           NAMESPACE "secops"
-        _resource: a3t/adb
+        _resource: a3t/db_a3t_adb
 
   - triage:
       call: a3t:agent
@@ -223,7 +223,7 @@ do:
             alerts and known threats. Be concise and say what to do next.
           llm_resource: a3t/default-llm
           max_iterations: 5
-          memory_resource: a3t/adb
+          memory_resource: a3t/db_a3t_adb
           memory_namespace: secops
           memory_config:
             working:    { read: true, write: true }
@@ -232,7 +232,7 @@ do:
             procedural: { read: true, write: false }
 ```
 
-Ask it `{"message": "lt-4471 is beaconing to 203.0.113.9. What should I do?"}`. The agent recalls the `beaconing` fact from `SEMANTIC` memory and any earlier turns in this session from `EPISODIC`, then answers. Use your own resource names for `a3t/adb` and `a3t/default-llm`.
+Ask it `{"message": "lt-4471 is beaconing to 203.0.113.9. What should I do?"}`. The agent recalls the `beaconing` fact from `SEMANTIC` memory and any earlier turns in this session from `EPISODIC`, then answers. Use your own resource names for `a3t/db_a3t_adb` and `a3t/default-llm`.
 
 ## Where to go next
 

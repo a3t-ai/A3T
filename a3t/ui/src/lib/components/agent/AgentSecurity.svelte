@@ -255,7 +255,7 @@
                     {#each choices as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
                   </select></label>
                 {#if needsTools}<label class="fld full">Only tools named <small>comma-separated; * matches anything, e.g. github*</small><input bind:value={nTools} placeholder="empty: every tool of a connected server" /></label>{/if}
-                {#if needsModels}<label class="fld full">Except these models <small>comma-separated resource names</small><input class="mono" bind:value={nModels} placeholder="a3t/claude-cli-max" /></label>{/if}
+                {#if needsModels}<label class="fld full">Except these models <small>comma-separated resource names</small><input class="mono" bind:value={nModels} placeholder="a3t/llm_a3t_claude_cli_max" /></label>{/if}
                 <label class="fld full">Why <small>{nKind === 'approval' ? 'shown to the approver' : 'shown when it is refused'}</small><input bind:value={nReason} placeholder="It works only with the customer's own systems." /></label>
               </div>
               {#if nWhat && nKind === 'approval'}<p class="dim">Each time this agent would {label(nWhat).toLowerCase()}{needsTools && nTools ? ` (tools named ${nTools})` : ''}, it waits until the person it acts for approves that one call in their Approvals inbox or the chat. Unanswered, it is refused.</p>

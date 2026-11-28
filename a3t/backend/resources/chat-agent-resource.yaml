@@ -45,7 +45,7 @@
       - Namespace: a3t
       - Default org_id: org-default
       - Workflows are per-action: a3t-templates-list, a3t-agents-create, etc.
-      - Resources: a3t-platform-db (lancedb), agent-memory (clawdb), agent-flows (mcp), agent-memory-mcp (mcp)
+      - Resources: db_a3t_platform (lancedb), agent-memory (clawdb), agent-flows (mcp), agent-memory-mcp (mcp)
 
       ## Behavior
 

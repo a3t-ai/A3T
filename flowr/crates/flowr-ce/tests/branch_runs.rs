@@ -40,7 +40,7 @@ async fn world() -> (tempfile::TempDir, Arc<dyn StorageBackend>) {
     let dir = tempfile::tempdir().unwrap();
     let storage = flowr_ce::init_storage(dir.path().to_str().unwrap()).await.unwrap();
     let db = dir.path().join("platform.lance");
-    storage.resources().create(Resource::new("a3t-platform-db", "lancedb", json!({ "db_path": db.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
+    storage.resources().create(Resource::new("db_a3t_platform", "lancedb", json!({ "db_path": db.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
     for y in [CALLS_OUT, PARENT] {
         storage.workflows().register(WorkflowRecord::from_yaml(y).unwrap()).await.unwrap();
     }
@@ -52,8 +52,8 @@ fn alice() -> flowr_policy::Principal {
 }
 
 async fn decisions(storage: &Arc<dyn StorageBackend>) -> Vec<Value> {
-    use flowr_ce::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
-    let db = flowr_ce::platform_db::open_platform_db(storage.as_ref(), Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    use flowr_ce::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+    let db = flowr_ce::platform_db::open_platform_db(storage.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let batches = db.query("gateway_decisions", None, 100).await.unwrap();
     let rows = flowr_ce::handlers::call_lancedb::batches_to_json(&batches);
     serde_json::to_value(rows).unwrap().as_array().cloned().unwrap_or_default()

@@ -76,8 +76,8 @@ pub fn alias_of(org: &str) -> String {
 }
 
 async fn ensure_tables(s: &dyn StorageBackend) -> Result<Arc<dyn flowr_ce::platform_db::PlatformDb>, String> {
-    use flowr_ce::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
-    let db = flowr_ce::platform_db::open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    use flowr_ce::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+    let db = flowr_ce::platform_db::open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     for (t, cols) in [(TOKENS, &TOKEN_COLUMNS[..]), (USERS, &USER_COLUMNS[..])] {
         let schema: Map<String, Value> = cols.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(t, Some(&schema), "create_if_not_exists").await?;
@@ -210,13 +210,13 @@ fn settings_of(row: &Value) -> Map<String, Value> {
 }
 
 async fn set_sso(s: &dyn StorageBackend, row: &Value, sso: Value) -> Result<(), String> {
-    use flowr_ce::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+    use flowr_ce::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
     let mut settings = settings_of(row);
     settings.insert("sso".into(), sso);
     let mut v = Map::new();
     v.insert("settings".into(), json!(Value::Object(settings).to_string()));
     v.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
-    let db = flowr_ce::platform_db::open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = flowr_ce::platform_db::open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     db.update("orgs", &format!("id = {}", sql_quote(&col(row, "id"))), &v).await?;
     flowr_ce::access::invalidate();
     Ok(())

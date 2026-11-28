@@ -139,7 +139,7 @@ The engine runs the branches **one after another**, not side by side, and they s
             with:
               query: RECALL FROM EPISODIC WHERE order_id = $order LIMIT 5
               variables: { order: '${ .order_id }' }
-              _resource: a3t/adb
+              _resource: a3t/db_a3t_adb
         - totals:
             set: { total: '${ .amount }' }
 ```

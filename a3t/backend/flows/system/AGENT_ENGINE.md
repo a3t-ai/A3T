@@ -65,7 +65,7 @@ didn't answer in time …", and so on.
 | SEMANTIC (knowledge) | the FlowR docs, in sections | `system-knowledge`, shared | `system/flow_system_knowledge_ingest` | the core, step 2 |
 | PROCEDURAL (tool catalogue) | one record per tool: name, server, description, usage, schema | `system-tools`, shared | `system/flow_system_tools_sync` | the core, step 3 |
 
-- **Where it is:** all memory is on the org's ADB, resource `a3t/adb`, unless
+- **Where it is:** all memory is on the org's ADB, resource `a3t/db_a3t_adb`, unless
   the agent names another one.
 - **Agents with a memory space:** an agent that has its own space (Agents → Memory, or
   `PUT /agents/{id}/memory`) always uses it. Branches, forks and tags work on that space.
@@ -79,12 +79,12 @@ The agent's `config` is merged over these defaults, key by key:
 
 ```yaml
 system_prompt: "You are a helpful assistant."
-llm_resource: <none>            # e.g. a3t/Austra; required in practice
-mcp_servers: []                 # e.g. [a3t/agent-flows]
+llm_resource: <none>            # e.g. a3t/llm_a3t_austra; required in practice
+mcp_servers: []                 # e.g. [a3t/mcp_a3t_agent_flows]
 enabled_tools: <absent>         # absent = every tool of those servers; a list narrows it
 temperature: 0.7
 max_iterations: 10
-memory_resource: a3t/adb   # null = no memory at all
+memory_resource: a3t/db_a3t_adb   # null = no memory at all
 memory_namespace: default
 memory_config:
   working:    {read: true, write: true}
@@ -119,8 +119,8 @@ do:
             config: >-
               ${ {
                   system_prompt: "You check releases before they ship. …",
-                  llm_resource: "a3t/Austra",
-                  mcp_servers: ["a3t/agent-flows"],
+                  llm_resource: "a3t/llm_a3t_austra",
+                  mcp_servers: ["a3t/mcp_a3t_agent_flows"],
                   temperature: 0.2
                 } * (.config // {}) }
 ```
@@ -169,7 +169,7 @@ What it loads:
 
 - **Knowledge:** the `a3t/wwwdocs` pages and this guide, through
   `system/flow_system_knowledge_ingest`.
-- **Tools:** the platform's own tools, as server `a3t/agent-flows`. The script lists them
+- **Tools:** the platform's own tools, as server `a3t/mcp_a3t_agent_flows`. The script lists them
   with your token. It also loads the tools of any `--servers <ns/name>,…` that FlowR can
   list itself. Both go through `system/flow_system_tools_sync`.
 

@@ -93,14 +93,14 @@
       // A match keeps its ancestors, so it is still shown where it lives.
       const keep = new Set<string>();
       for (const i of listed) {
-        if (i.label.toLowerCase().includes(q)) { keep.add(i.id); for (const a of ancestors.get(i.id) ?? []) keep.add(a); }
+        if (i.label.toLowerCase().includes(q) || (i.ref ?? '').toLowerCase().includes(q)) { keep.add(i.id); for (const a of ancestors.get(i.id) ?? []) keep.add(a); }
       }
       return listed.filter((i) => keep.has(i.id));
     }
     if (!q) return listed;
     // Namespace is matched too, so typing "a3t" narrows to that group.
     return listed.filter((i) =>
-      i.label.toLowerCase().includes(q) || (i.namespace ?? '').toLowerCase().includes(q));
+      i.label.toLowerCase().includes(q) || (i.ref ?? '').toLowerCase().includes(q) || (i.namespace ?? '').toLowerCase().includes(q));
   });
 
   /// Rows grouped under their namespace, or null for lists that have none
@@ -162,7 +162,7 @@
     error = '';
     try {
       const got = await loadAppItems(source);
-      // A server can list one record twice (seen: a3t/flowr-system-db); the rows
+      // A server can list one record twice (seen: a3t/db_a3t_flowr_system); the rows
       // are keyed by id, and a repeated key stops the whole list drawing.
       const seen = new Set<string>();
       if (seq === loadSeq) items = got.filter((i) => !seen.has(i.id) && !!seen.add(i.id));
@@ -298,6 +298,7 @@
       {/if}
       <span class="ctx-text">
         <span class="ctx-label"><span class="ctx-name">{item.label}</span>{#if item.namespace && !groups}<span class="ctx-ns">{item.namespace}</span>{/if}</span>
+        {#if item.ref && item.ref !== item.label}<span class="ctx-ref">{item.ref}</span>{/if}
         {#if item.sub}<span class="ctx-sub">{item.sub}</span>{/if}
       </span>
       {#if item.status}
@@ -468,6 +469,7 @@
   .ctx-label { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
   .ctx-name { font-weight: 600; font-size: 13.5px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .ctx-ns { font: 400 11px var(--font-mono); color: var(--spec); border: 1px solid #b8a6ea; border-radius: 999px; padding: 0 7px; }
+  .ctx-ref { font: 11px var(--font-mono, ui-monospace, monospace); color: var(--text-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ctx-sub { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ctx-row.pending .ctx-name { font-style: italic; color: var(--text-3); font-weight: 500; }
   .ctx-st { flex: 0 0 auto; font: 500 10.5px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); white-space: nowrap; }

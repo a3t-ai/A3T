@@ -28,7 +28,7 @@ use flowr_policy::namespace::{acting_user, is_superadmin, ItemKind, NamespaceGua
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{batches_to_json, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{batches_to_json, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 
 const PLATFORM: &[&str] = &["a3t", "system"];
 /// The org namespaces from before projects belong to: org `a3t` (its id stays
@@ -665,7 +665,7 @@ impl ProjectGuard {
                 return snap.clone();
             }
         }
-        let db = crate::platform_db::open_platform_db(self.storage.as_ref(), Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = crate::platform_db::open_platform_db(self.storage.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
         let rows = |t: &'static str| {
             let db = db.clone();
             async move { db.query(t, None, 100_000).await.map(|b| batches_to_json(&b)) }

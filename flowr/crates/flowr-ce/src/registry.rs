@@ -75,7 +75,7 @@ pub fn registry_router(storage: Arc<dyn StorageBackend>) -> Router {
         // the caller can see: what to check before changing or deleting it.
         .route("/resources/:ns/:name/used-by", get(resource_used_by))
         // A3T's platform database: embedded LanceDB or ADB platform tables (FlowR
-        // EE, ADB stage G). Switching is a `resource:update` on a3t/a3t-platform-db.
+        // EE, ADB stage G). Switching is a `resource:update` on a3t/db_a3t_platform.
         .route("/platform-db", get(platform_db_status))
         .route("/platform-db/switch", post(platform_db_switch))
         // ADB's embedding settings (ADB W9.10), proxied with FlowR's ADB token.
@@ -177,7 +177,7 @@ async fn platform_db_switch(
     Json(target): Json<Value>,
 ) -> impl IntoResponse {
     let who = caller(principal);
-    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "lancedb", "a3t-platform-db").await {
+    if let Err(resp) = authorize_resource_write(&who, flowr_policy::actions::resource_update(), "lancedb", crate::handlers::call_lancedb::platform_db_resource().rsplit('/').next().unwrap_or_default()).await {
         return resp.into_response();
     }
     match crate::platform_db::switch(state.storage.as_ref(), &target).await {

@@ -1638,7 +1638,7 @@ async fn get_task_type(args: &Value) -> CallToolResult {
             "memory_types": ["WORKING", "EPISODIC", "PROCEDURAL", "SEMANTIC", "TOOLS"],
             "examples": {
                 "resource": {
-                    "name": "agent-memory",
+                    "name": "db_a3t_adb",
                     "type": "adb",
                     "config": { "url": "http://adb:3000" }
                 },
@@ -1646,7 +1646,7 @@ async fn get_task_type(args: &Value) -> CallToolResult {
                     "recall-history": {
                         "call": "adb",
                         "with": {
-                            "_resource": "a3t/agent-memory",
+                            "_resource": "a3t/db_a3t_adb",
                             "query": "RECALL FROM EPISODIC WHERE user = {user} LIMIT 10",
                             "variables": { "user": "${ .user }" }
                         }
@@ -1737,7 +1737,7 @@ async fn get_task_type(args: &Value) -> CallToolResult {
                     "type": "agent",
                     "config": {
                         "llm": "claude-sonnet",
-                        "memory": "agent-memory",
+                        "memory": "a3t/db_a3t_adb",
                         "mcp_servers": [
                             { "url": "http://localhost:3001" }
                         ]
@@ -1813,7 +1813,8 @@ async fn list_flows(storage: &dyn StorageBackend, principal: &flowr_policy::Prin
                         "name": w.name,
                         "version": w.version,
                         "enabled": w.enabled,
-                        "step_count": w.step_count
+                        "step_count": w.step_count,
+                        "title": w.title
                     })
                 })
                 .collect();
@@ -2804,10 +2805,39 @@ async fn get_trigger(storage: &dyn StorageBackend, args: &Value) -> CallToolResu
     }
 }
 
-async fn create_trigger(storage: &dyn StorageBackend, args: &Value) -> CallToolResult {
-    let trigger = args.clone();
+/// A trigger's id and name, `trg_<namespace>_<function>` (a3t/NAMING.md): a name
+/// that already has the prefix is kept; any other becomes the function part.
+pub fn trigger_id(namespace: &str, name: &str) -> String {
+    let slug = |v: &str| {
+        let mut o = String::new();
+        for c in v.to_lowercase().chars() {
+            if c.is_ascii_alphanumeric() { o.push(c) } else if !o.ends_with('_') { o.push('_') }
+        }
+        o.trim_matches('_').to_string()
+    };
+    let (ns, raw) = (slug(if namespace.is_empty() { "default" } else { namespace }), slug(name));
+    if raw.starts_with(&format!("trg_{ns}_")) { return raw; }
+    let f = raw.strip_prefix("trg_").unwrap_or(&raw);
+    format!("trg_{ns}_{}", if f.is_empty() { "trigger" } else { f })
+}
 
-    match storage.triggers().create(trigger).await {
+async fn create_trigger(storage: &dyn StorageBackend, args: &Value) -> CallToolResult {
+    let mut trigger = args.clone();
+    // Its id is its name, trg_<namespace>_<function>; a name typed otherwise is kept
+    // as its display name.
+    let ns = trigger.get("namespace").and_then(|v| v.as_str()).unwrap_or("default").to_string();
+    let given = trigger.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let id = trigger_id(&ns, &given);
+    if let Some(o) = trigger.as_object_mut() {
+        if given != id && !given.is_empty() && o.get("display_name").is_none() {
+            o.insert("display_name".into(), json!(given));
+        }
+        o.insert("id".into(), json!(id));
+        o.insert("name".into(), json!(id));
+    }
+    let args = &trigger;
+
+    match storage.triggers().create(trigger.clone()).await {
         Ok(id) => {
             info!(trigger_id = %id, "Trigger created via MCP");
             CallToolResult::text(format!(
@@ -3088,6 +3118,15 @@ mod environment_mask_tests {
 
 #[cfg(test)]
 mod catalogue_coverage {
+
+    #[test]
+    fn trigger_ids_follow_the_convention() {
+        assert_eq!(super::trigger_id("ann-demo", "ticket"), "trg_ann_demo_ticket");
+        assert_eq!(super::trigger_id("ann-demo", "trg_ann_demo_ticket"), "trg_ann_demo_ticket");
+        assert_eq!(super::trigger_id("a3t", "Nightly Report!"), "trg_a3t_nightly_report");
+        assert_eq!(super::trigger_id("a3t", "trg_x"), "trg_a3t_x");
+    }
+
     /// Every built-in MCP tool belongs to a permission in the A3T catalogue, so a
     /// role or rule can grant or forbid it by name.
     #[test]

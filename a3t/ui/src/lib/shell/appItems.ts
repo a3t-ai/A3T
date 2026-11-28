@@ -7,9 +7,12 @@
 
 import { mcpCall, fetchChatSessions, opsApi, canvasApi } from '$lib/services/api';
 import { RESOURCE_CATEGORIES, categorize } from '$lib/core/resources/categories';
+import { displayName } from '$lib/core/naming';
 import { namespacesFor, inContext, getProject, canvasKind, projectOf, itemProject, getProjects, getShowPlatform, getProfile, loadProjects, canSee, roleIn, type ListKind } from '$lib/stores/context.svelte.ts';
 
 export type AppItem = {
+  /// Its ID (a3t/NAMING.md), shown in small type under `label` when it differs.
+  ref?: string;
   /// What navigation addresses. For chat this is the *client* conversation id,
   /// which is what `/chat/<id>` uses.
   id: string;
@@ -74,7 +77,8 @@ function rows(data: any, ...keys: string[]): any[] {
 
 const named = (r: any): AppItem => ({
   id: r.name ?? r.id ?? String(r),
-  label: r.name ?? r.id ?? String(r),
+  label: typeof r === 'object' ? displayName(r) : String(r),
+  ref: r.name ?? r.id ?? undefined,
   namespace: r.namespace || undefined,
   // Namespace is the group heading now, so the subtitle carries what differs
   // between siblings: version, then type.
@@ -213,7 +217,8 @@ async function loadAll(source: string): Promise<AppItem[]> {
         out.push({
           // "~" not "/": the id becomes a single URL path segment.
           id: `${r.namespace ?? ns}~${r.name}`,
-          label: r.name,
+          label: displayName({ name: r.name, title: r.title, namespace: r.namespace ?? ns }),
+          ref: r.name,
           namespace: project,
           sub: [r.version ? `v${r.version}` : '',
                 r.step_count != null ? `${r.step_count} step${r.step_count === 1 ? '' : 's'}` : '']
@@ -243,7 +248,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
         const project = itemProject('resource', r.namespace ?? ns, r);
         if (!inContext(project, 'shared')) continue;
         const c = categorize(r.type ?? '');
-        (byCat[c] ??= []).push({ id: `${c}:${r.namespace ?? ns}/${r.name}`, label: r.name, depth: 1,
+        (byCat[c] ??= []).push({ id: `${c}:${r.namespace ?? ns}/${r.name}`, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace ?? ns }), ref: r.name, depth: 1,
           sub: [project, r.type].filter(Boolean).join(' · ') });
       }
     }
@@ -252,7 +257,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
       for (const f of rows(fl.data, 'workflows', 'flows')) {
         const project = itemProject('flow', f.namespace ?? ns, f);
         if (!inContext(project, 'owned')) continue;
-        (byCat.flows ??= []).push({ id: `flows:${f.namespace ?? ns}/${f.name}`, label: f.name, depth: 1,
+        (byCat.flows ??= []).push({ id: `flows:${f.namespace ?? ns}/${f.name}`, label: displayName({ name: f.name, title: f.title, namespace: f.namespace ?? ns }), ref: f.name, depth: 1,
           sub: [project, f.version ? `v${f.version}` : ''].filter(Boolean).join(' · '), status: f.enabled === false ? 'disabled' : undefined });
       }
     }
@@ -316,7 +321,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
         const project = itemProject('resource', r.namespace ?? ns, r);
         if (!inContext(project, 'shared')) continue;
         const c = r.config ?? {};
-        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: r.name, namespace: project,
+        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace ?? ns }), ref: r.name, namespace: project,
           sub: [t === 'ftp' ? 'FTP' : t === 'gcs' ? 'Google Cloud' : t === 'azure' ? 'Azure' : t === 'minio' ? 'MinIO' : 'S3',
                 `${c.bucket ?? c.container ?? c.host ?? ''}${c.prefix ? '/' + c.prefix : ''}`].filter(Boolean).join(' · ') });
       }
@@ -335,7 +340,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
         if (!isKg({ type: r.type, name: r.name, config: r.config })) continue;
         const project = itemProject('resource', r.namespace ?? ns, r);
         if (!inContext(project, 'shared')) continue;
-        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: r.name, namespace: project, sub: r.config?.source_space ? `from ${r.config.source_space}` : 'knowledge graph' });
+        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace ?? ns }), ref: r.name, namespace: project, sub: r.config?.source_space ? `from ${r.config.source_space}` : 'knowledge graph' });
       }
     }
     return out;
@@ -438,7 +443,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
       .filter((r: any) => inContext(r.project, canvasKind(r))).map((r: any) => {
       const c = r.config ?? {};
       return {
-        id: r.name, label: r.name, namespace: r.project,
+        id: r.name, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace }), ref: r.name, namespace: r.project,
         sub: c.flowRef ? `deploys ${c.flowRef}` : (c.shared === false ? 'your copy · unbound' : 'preset'),
         status: c.flowRef ? 'active' : undefined,
       };
@@ -451,7 +456,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
     const res = await mcpCall('list_triggers', {});
     if (!res.ok) throw new Error(res.error ?? 'list_triggers failed');
     return rows(res.data, 'triggers').map((r: any) => ({
-      id: r.id ?? r.name, label: r.name ?? r.id, sub: r.config?.type ?? r.type ?? '',
+      id: r.id ?? r.name, label: displayName({ name: r.name ?? r.id, display_name: r.display_name, namespace: r.namespace }), ref: r.name ?? r.id, sub: r.config?.type ?? r.type ?? '',
       namespace: itemProject('trigger', r.namespace || undefined, r), status: r.status || undefined,
     }));
   }

@@ -141,7 +141,7 @@ try {
   await must('create_resource', { namespace: 'a3t', name: 'stub-llm', type_ref: 'llm', config: { provider: 'openai', api_url: `http://127.0.0.1:${llmPort}`, api_key: 'stub', model: 'stub' } });
   await must('create_resource', { namespace: 'a3t', name: 'adb', type_ref: 'adb', config: { url: adbUrl, flight_url: flightUrl } });
   await must('create_resource', { namespace: 'a3t', name: 'dead-adb', type_ref: 'adb', config: { url: 'http://127.0.0.1:1', flight_url: 'http://127.0.0.1:1' } });
-  await must('create_resource', { namespace: 'a3t', name: 'a3t-platform-db', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
+  await must('create_resource', { namespace: 'a3t', name: 'db_a3t_platform', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
 
   // ── flows: the base first ──
   for (const f of ['system/flow_system_base.yaml', 'system/flow_system_error_handler.yaml', 'system/flow_system_agent_turn.yaml', 'system/tmpl_system_agent_engine.yaml', 'system/flow_system_knowledge_ingest.yaml', 'system/flow_system_tools_sync.yaml', 'system/flow_system_agent_engine_install.yaml', 'a3t/tmpl_a3t_agent.yaml']) {
@@ -168,7 +168,7 @@ ${tableStep('create-agent-configs')}
 do:
   - q:
       call: lancedb
-      with: { operation: query, table: '\${ .table }', filter: '\${ .filter }', limit: 100, _resource: a3t/a3t-platform-db }
+      with: { operation: query, table: '\${ .table }', filter: '\${ .filter }', limit: 100, _resource: a3t/db_a3t_platform }
 ` });
   await must('create_flow', { yaml: `document: { dsl: '1.0.3', namespace: a3t, name: core-test-agent, version: '1.0.0' }
 metadata:
@@ -188,13 +188,13 @@ do:
 
   // ── 1. knowledge ──
   const doc1 = { source: 'flowr/dsl.md', title: 'FlowR DSL', text: '# FlowR DSL\nFlows are CNCF Serverless Workflow 1.0.3.\n## Error handling\nA try task runs its do tasks; catch handles a failure and sees it as $context.error.\n## Loops\nA for task iterates over a list with each and in.\n## Old section\nThis section will be removed.' };
-  let r = await run('system', 'flow_system_knowledge_ingest', { documents: [doc1], resource: 'a3t/adb' });
+  let r = await run('system', 'flow_system_knowledge_ingest', { documents: [doc1], resource: 'a3t/db_a3t_adb' });
   check('ingest: sections stored', !r.isError && r.out?.stored === 4 && (r.out?.failed ?? []).length === 0, r.text);
   let kn = await aql('RECALL FROM SEMANTIC WHERE source = $s NAMESPACE "system-knowledge" LIMIT 50', { s: 'flowr/dsl.md' });
   check('ingest: records keyed per section, kind doc', kn.length === 4 && kn.every(x => x.data.kind === 'doc' && x.data.key.startsWith('doc:flowr/dsl.md#')), JSON.stringify(kn.map(x => x.data.key)));
   check('ingest: quotes and $ survive', kn.some(x => (x.data.content ?? '').includes('$context.error')), JSON.stringify(kn.map(x => x.data.content)));
   const doc2 = { ...doc1, text: doc1.text.replace('\n## Old section\nThis section will be removed.', '').replace('iterates over a list', 'iterates over any list') };
-  r = await run('system', 'flow_system_knowledge_ingest', { documents: [doc2], resource: 'a3t/adb' });
+  r = await run('system', 'flow_system_knowledge_ingest', { documents: [doc2], resource: 'a3t/db_a3t_adb' });
   check('ingest again: updated in place, removed section forgotten', !r.isError && r.out?.updated === 3 && r.out?.forgotten === 1 && r.out?.stored === 0, r.text);
   kn = await aql('RECALL FROM SEMANTIC WHERE source = $s NAMESPACE "system-knowledge" LIMIT 50', { s: 'flowr/dsl.md' });
   check('ingest again: 3 sections, new text', kn.length === 3 && kn.some(x => x.data.content.includes('any list')), JSON.stringify(kn.map(x => x.data.content)));
@@ -209,17 +209,17 @@ do:
 
   // ── 2. tool catalogue ──
   const tools1 = [
-    { server: 'a3t/agent-flows', name: 'execute_flow', description: 'Run a workflow by name and return its output' },
-    { server: 'a3t/agent-flows', name: 'list_flows', description: 'List the registered workflows' },
-    { server: 'a3t/agent-flows', name: 'delete_flow', description: 'Remove a workflow' },
+    { server: 'a3t/mcp_a3t_agent_flows', name: 'execute_flow', description: 'Run a workflow by name and return its output' },
+    { server: 'a3t/mcp_a3t_agent_flows', name: 'list_flows', description: 'List the registered workflows' },
+    { server: 'a3t/mcp_a3t_agent_flows', name: 'delete_flow', description: 'Remove a workflow' },
   ];
-  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1, resource: 'a3t/adb' });
+  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1, resource: 'a3t/db_a3t_adb' });
   check('tools: one record per tool', !r.isError && r.out?.stored === 3, r.text);
-  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1.slice(0, 2).map(t => ({ ...t, description: t.description + '.' })), resource: 'a3t/adb' });
+  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1.slice(0, 2).map(t => ({ ...t, description: t.description + '.' })), resource: 'a3t/db_a3t_adb' });
   check('tools again: updated (stale only for listed servers)', !r.isError && r.out?.updated === 2 && r.out?.stored === 0, r.text);
-  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1.slice(0, 2), complete_for: ['a3t/agent-flows'], resource: 'a3t/adb' });
+  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1.slice(0, 2), complete_for: ['a3t/mcp_a3t_agent_flows'], resource: 'a3t/db_a3t_adb' });
   check('tools: a complete list forgets what is gone (delete_flow)', !r.isError && r.out?.forgotten === 1, r.text);
-  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1, resource: 'a3t/adb' });
+  r = await run('system', 'flow_system_tools_sync', { servers: [], tools: tools1, resource: 'a3t/db_a3t_adb' });
   const tc = await aql('RECALL FROM PROCEDURAL WHERE kind = "tool" NAMESPACE "system-tools" LIMIT 50');
   check('tools: kind tool, schema and usage kept', tc.length === 3 && tc.every(x => x.data.name && x.data.server && 'schema' in x.data), JSON.stringify(tc.map(x => x.data)));
 
@@ -271,7 +271,7 @@ do:
 do:
   - put:
       call: lancedb
-      with: { operation: insert, table: agent_configs, records: '\${ [.row] }', _resource: a3t/a3t-platform-db }
+      with: { operation: insert, table: agent_configs, records: '\${ [.row] }', _resource: a3t/db_a3t_platform }
 ` });
   r = await run('a3t', 'core-test-put-agent', { row: { id: 'agt-zed', org_id: 'org-default', name: 'zed', namespace: 'a3t-test', template_id: 'tmpl_system_agent_engine', template_version: '2.1.0', status: 'active', mode: 'session', created_by: 'core-test', created_at: '2026-11-09T00:00:00Z', updated_at: '2026-11-09T00:00:00Z',
     resource_bindings: JSON.stringify({ llm: 'a3t/stub-llm' }), variables: JSON.stringify({ system_prompt: 'You are Zed, the release checker.', temperature: 0.1, max_iterations: 3, mcp_servers: [] }) } });

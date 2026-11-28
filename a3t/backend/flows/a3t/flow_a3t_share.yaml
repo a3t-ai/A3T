@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_share
-  version: 1.0.0
+  version: 1.0.1
+  title: Share
   metadata:
     description: >
       Publish or clone: copy a flow, resource or trigger from one project into

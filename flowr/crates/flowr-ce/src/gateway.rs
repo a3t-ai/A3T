@@ -491,8 +491,8 @@ pub async fn verify_caller(storage: &dyn StorageBackend, call: &Call) -> std::re
 /// A `gateway_decisions` row in the platform database (best effort: a failed write
 /// is logged, never fails the call — the gateway run's journal holds the same facts).
 async fn record(storage: &dyn StorageBackend, gateway_run: &str, call: &Call, via: &str, d: &Decision, outcome: &std::result::Result<Value, String>, took: Duration) {
-    use crate::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
-    let db = crate::platform_db::open_platform_db(storage, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    use crate::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+    let db = crate::platform_db::open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let principal = call.principal.get("id").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| call.principal.to_string());
     let row = json!({
         "id": gateway_run,

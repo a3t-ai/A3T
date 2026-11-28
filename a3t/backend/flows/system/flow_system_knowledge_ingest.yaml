@@ -2,7 +2,8 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: flow_system_knowledge_ingest
-  version: '1.0.0'
+  version: '1.0.1'
+  title: Load knowledge
   metadata:
     description: >
       Loads reference documents into the core agent's knowledge: SEMANTIC memory,
@@ -23,7 +24,7 @@ metadata:
 do:
   - setup:
       set:
-        _res: '${ .resource // "a3t/adb" }'
+        _res: '${ .resource // "a3t/db_a3t_adb" }'
         _ns: '${ .namespace // "system-knowledge" }'
         # Sections: [{key, source, title, content}], at most max_chars each (a longer
         # section is cut into parts of that size).

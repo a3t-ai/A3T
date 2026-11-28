@@ -2,14 +2,14 @@ document:
   dsl: 1.0.3
   namespace: system-tests
   name: canvas-dispatch
-  version: 1.0.1
+  version: 1.0.2
   metadata:
     description: >
       Sends one request to a deployed canvas through ADB and waits for its reply
       (ADB MVP W2): PUBLISH to the canvas topic canvas.<ns>.<name> with a reply
       topic, then read the reply the runtime publishes there. Input:
       {"canvas": "a3t/<canvas name>", "text": "hello", "adb_resource": "a3t/agent-memory",
-      "mcp_resource": "a3t/agent-memory-mcp", "wait_seconds": 30}.
+      "mcp_resource": "a3t/mcp_a3t_agent_memory", "wait_seconds": 30}.
       Returns {ok, reply: {request_id, status, canvas, instance_id}, output, memory}.
 do:
 - init:
@@ -21,7 +21,7 @@ do:
 - names:
     set:
       _adb: ${ $context._in.adb_resource // "a3t/agent-memory" }
-      _mcp: ${ $context._in.mcp_resource // "a3t/agent-memory-mcp" }
+      _mcp: ${ $context._in.mcp_resource // "a3t/mcp_a3t_agent_memory" }
       _topic: ${ "canvas." + (($context._in.canvas // "a3t/echo") | sub("/"; ".")) }
       _reply: ${ "replies.dispatch-" + $context._run }
       _req: ${ "req-" + $context._run }

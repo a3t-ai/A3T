@@ -78,7 +78,7 @@
   }
 
   // ── Load DB resources ──
-  // The selected project's databases; the platform's own (a3t-platform-db, adb,
+  // The selected project's databases; the platform's own (db_a3t_platform, adb,
   // …) only with "Show platform". One entry per namespace/name — the registry can
   // hold a resource twice.
   async function loadResources() {

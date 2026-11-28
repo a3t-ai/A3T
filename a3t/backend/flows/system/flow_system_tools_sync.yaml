@@ -2,7 +2,8 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: flow_system_tools_sync
-  version: '1.0.0'
+  version: '1.0.1'
+  title: Sync the tool catalogue
   metadata:
     description: >
       Keeps the core agent's tool catalogue: PROCEDURAL memory, namespace
@@ -29,7 +30,7 @@ metadata:
 do:
   - setup:
       set:
-        _res: '${ .resource // "a3t/adb" }'
+        _res: '${ .resource // "a3t/db_a3t_adb" }'
         _ns: '${ .namespace // "system-tools" }'
         _servers: '${ .servers // [] }'
         _complete: '${ .complete_for // [] }'

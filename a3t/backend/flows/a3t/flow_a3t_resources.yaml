@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_resources
-  version: 1.0.0
+  version: 1.0.1
+  title: Resources
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -34,7 +35,7 @@ do:
       table: resource_registry
       filter: org_id = "${ .input.org_id }"
       limit: 100
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -49,7 +50,7 @@ do:
       table: resource_registry
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -74,7 +75,7 @@ do:
         created_by: ${ .input.user_id }
         created_at: ${ .input.timestamp }
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -95,7 +96,7 @@ do:
         health_status: ${ .input.data.health_status // "unknown" }
         last_checked_at: ${ .input.data.last_checked_at // "" }
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -110,7 +111,7 @@ do:
       operation: delete
       table: resource_registry
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:

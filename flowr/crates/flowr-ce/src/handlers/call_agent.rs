@@ -1058,7 +1058,7 @@ impl TaskHandler for AgentHandler {
                                     // without discovery having listed them).
                                     let mcp_resource = tool_server.get(tool_name).map(|s| s.as_str())
                                         .or_else(|| config.config.mcp_servers.first().map(|s| s.as_str()))
-                                        .unwrap_or("agent-flows");
+                                        .unwrap_or("a3t/mcp_a3t_agent_flows");
                                     // E2 #3: build the agent's template ceiling from its
                                     // config — exposedTools = the tools it declares, enabledTools
                                     // = the instance-enabled subset. Threaded to site A so the

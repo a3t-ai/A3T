@@ -2,7 +2,8 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: flow_system_agent_engine_install
-  version: '1.0.1'
+  version: '1.0.2'
+  title: Install the agent engine
   metadata:
     description: >
       Upgrades an installed platform to the core agent (system/tmpl_system_agent_engine 2.1+)
@@ -40,12 +41,12 @@ do:
           tool_hints: string
           degraded: string
           duration_ms: string
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
 
   - verify:
       call: lancedb
       with:
         operation: list_tables
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       output:
         as: '${ {tables: ((if type == "array" then . else (.tables // .data // []) end) | map(if type == "object" then (.name // .table // "") else . end) | map(select(. == "a3t_agent_turns")))} }'

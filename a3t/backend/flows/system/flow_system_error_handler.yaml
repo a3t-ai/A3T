@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_error_handler
-  version: 1.0.0
+  version: 1.0.1
+  title: Error handler
   metadata:
     description: >
       The A3T base's error handler (UX ST-1, F4/F5). A flow that declares
@@ -88,7 +89,7 @@ do:
               run_id: '${ $context.run_id }'
               principal: '${ $context.principal }'
               user_message: '${ $context.user_message }'
-            _resource: a3t/a3t-platform-db
+            _resource: a3t/db_a3t_platform
       catch:
         do:
         - not-logged:

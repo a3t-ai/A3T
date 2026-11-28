@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_onboarding
-  version: 1.2.0
+  version: 1.2.1
+  title: Onboarding
   metadata:
     description: >
       A person's first run. The console calls { action: start } after every
@@ -63,7 +64,7 @@ do:
             table: onboarding
             filter: user_id = "${ $context._me }"
             limit: 1
-            _resource: a3t/a3t-platform-db
+            _resource: a3t/db_a3t_platform
           export:
             as: '${ $context + {_state: .} }'
     catch:
@@ -103,7 +104,7 @@ do:
       table: profiles
       filter: user_id = "${ $context._me }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_profile: .}'
 - load-my-orgs:
@@ -113,7 +114,7 @@ do:
       table: org_members
       filter: user_id = "${ $context._me }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_myorgs: .}'
 - load-my-projects:
@@ -123,7 +124,7 @@ do:
       table: projects
       filter: owner_id = "${ $context._me }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_myprojects: .}'
 # Everyone gets a handle first; only a newcomer also gets the demo project.
@@ -161,7 +162,7 @@ do:
       table: profiles
       filter: handle = "${ $context._base }" OR handle LIKE "${ $context._base }-%"
       limit: 1000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_p: .}'
 - taken-orgs:
@@ -171,7 +172,7 @@ do:
       table: orgs
       filter: slug = "${ $context._base }" OR slug LIKE "${ $context._base }-%"
       limit: 1000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_o: .}'
 - pick-handle:
@@ -236,7 +237,7 @@ do:
         project: '${ $context._handle + "-demo" }'
         step: setup
         created_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - ensure-project:
     call: lancedb
     with:
@@ -244,7 +245,7 @@ do:
       table: projects
       filter: namespace = "${ $context._handle }-demo"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_demo: .}'
 - has-project:
@@ -308,7 +309,7 @@ do:
       table: agent_configs
       filter: namespace = "${ $context._handle }-demo"
       limit: 50
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_agents: .}'
 - agent-route:
@@ -330,7 +331,6 @@ do:
                 action: create
                 org_id: org-default
                 user_id: '${ $context._me }'
-                id: '${ "agt-" + $context._handle + "-demo" }'
                 name: helpdesk
                 project: '${ $context._handle + "-demo" }'
                 from: { kind: template, id: tmpl_a3t_agent }
@@ -338,7 +338,7 @@ do:
                 agent_mode: session
                 values:
                   target: a3t/tmpl_a3t_agent
-                  llm_resource: a3t/claude-cli-max
+                  llm_resource: a3t/llm_a3t_claude_cli_max
                   system_prompt: >-
                     You are Helpdesk, the demo agent of a new A3T user. You answer
                     customer questions for a small online shop: orders, refunds,
@@ -347,7 +347,7 @@ do:
                     the conversation. If asked about A3T itself, say you are an
                     agent running on A3T and that the person who made you can change
                     your instructions in the console under Agents.
-                resource_bindings: { llm: a3t/claude-cli-max }
+                resource_bindings: { llm: a3t/llm_a3t_claude_cli_max }
           export:
             as: '${ $context + {_agent: .} }'
     catch:
@@ -384,7 +384,7 @@ do:
       filter: user_id = "${ $context._me }"
       values:
         step: welcome
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - done:
     set:
       ok: true

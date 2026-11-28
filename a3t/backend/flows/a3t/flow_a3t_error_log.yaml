@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_error_log
-  version: 1.0.0
+  version: 1.0.1
+  title: Error log
   metadata:
     description: >
       Reads the A3T error log (a3t_errors), written by system/flow_system_error_handler
@@ -61,7 +62,7 @@ do:
                   (if $a.since then "created_at >= \"" + ($a.since | tostring | gsub("[\"'\\\\]"; "")) + "\"" else empty end) ]
               | if length == 0 then null else join(" AND ") end }
             limit: 5000
-            _resource: a3t/a3t-platform-db
+            _resource: a3t/db_a3t_platform
       catch:
         do:
         - no-table:

@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_users
-  version: 1.2.0
+  version: 1.2.1
+  title: Users
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -73,7 +74,7 @@ do:
       - created_at
       - last_login_at
       limit: 100
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -98,7 +99,7 @@ do:
       - created_at
       - last_login_at
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -124,7 +125,7 @@ do:
         last_login_at: ''
         created_at: ${ .input.timestamp }
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -147,7 +148,7 @@ do:
         status: ${ .input.data.status // "active" }
         last_login_at: ${ .input.data.last_login_at // "" }
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -165,7 +166,7 @@ do:
       values:
         role: ${ .input.data.role }
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -180,7 +181,7 @@ do:
       operation: delete
       table: users
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:

@@ -2,7 +2,7 @@
 //!
 //! Operations: query, insert, delete, create_table, update, list_tables.
 //!
-//! The tables live where the `_resource` (default `a3t/a3t-platform-db`) points:
+//! The tables live where the `_resource` (default `a3t/db_a3t_platform`) points:
 //! the embedded LanceDB (`config.db_path`, CE and EE by default), or — FlowR EE,
 //! `config.backend: "adb"` — ADB platform tables over Arrow Flight. Same operations,
 //! same answers either way (`crate::platform_db`); the flows don't change.
@@ -21,7 +21,13 @@ use crate::platform_db::{open_platform_db, PlatformDb};
 /// Where A3T's platform database lives when nothing says otherwise.
 pub const DEFAULT_PLATFORM_DB_PATH: &str = "/data/flowr/a3t-platform.lance";
 /// The resource that names it.
-pub const PLATFORM_DB_RESOURCE: &str = "a3t/a3t-platform-db";
+/// The resource of the A3T platform database (`a3t/db_a3t_platform`, a3t/NAMING.md).
+/// `A3T_PLATFORM_DB_RESOURCE` names another one: used while a cluster moves its
+/// platform database to a new resource name.
+pub fn platform_db_resource() -> &'static str {
+    static R: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    R.get_or_init(|| std::env::var("A3T_PLATFORM_DB_RESOURCE").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| "a3t/db_a3t_platform".to_string()))
+}
 
 pub struct LanceDbHandler;
 
@@ -55,7 +61,7 @@ impl TaskHandler for LanceDbHandler {
         let table_name = with.get("table").and_then(|v| v.as_str()).unwrap_or("");
         // A database the step names that is gone: say so, by name — never open the
         // embedded default in its place (another database, or a path it can't use).
-        if let Some(rn) = with.get("_resource").and_then(|v| v.as_str()).filter(|r| *r != PLATFORM_DB_RESOURCE) {
+        if let Some(rn) = with.get("_resource").and_then(|v| v.as_str()).filter(|r| *r != platform_db_resource()) {
             if let Some(storage) = ctx.storage.as_ref().and_then(|s| s.downcast_ref::<std::sync::Arc<dyn flowr_storage::StorageBackend>>()) {
                 let (ns, name) = rn.split_once('/').unwrap_or(("a3t", rn));
                 if storage.resources().get(ns, name).await.is_err() {
@@ -176,9 +182,9 @@ impl TaskHandler for LanceDbHandler {
     }
 }
 
-/// The platform database a task's `_resource` names (default `a3t/a3t-platform-db`).
+/// The platform database a task's `_resource` names (default `a3t/db_a3t_platform`).
 async fn platform_db_for(ctx: &ExecutionContext, resource: Option<&str>) -> std::sync::Arc<dyn PlatformDb> {
-    let resource = resource.unwrap_or(PLATFORM_DB_RESOURCE);
+    let resource = resource.unwrap_or(platform_db_resource());
     match ctx.storage.as_ref().and_then(|s| s.downcast_ref::<std::sync::Arc<dyn flowr_storage::StorageBackend>>()) {
         Some(storage) => open_platform_db(storage.as_ref(), Some(resource), DEFAULT_PLATFORM_DB_PATH).await,
         None => std::sync::Arc::new(crate::platform_db::LanceDbPlatform::new(DEFAULT_PLATFORM_DB_PATH)),
@@ -214,7 +220,7 @@ pub fn batches_to_json(batches: &[arrow_array::RecordBatch]) -> Vec<Value> {
 
 /// Read a table from the A3T platform database.
 ///
-/// The registry lives in the platform database (`a3t/a3t-platform-db`), and the
+/// The registry lives in the platform database (`a3t/db_a3t_platform`), and the
 /// `a3t-*` CRUD flows are how the console reads it. The MCP agent tools used to scan
 /// a state key instead, which nothing writes — so they reported "no agents" while the
 /// console listed several. This is the one reader they now share.
@@ -224,7 +230,7 @@ pub async fn query_platform_table(
     filter: Option<String>,
     limit: usize,
 ) -> std::result::Result<Vec<Value>, String> {
-    let db = open_platform_db(storage, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     // A table that has never been written is "no rows", not an error — the
     // console shows an empty list in that case rather than failing.
     if !db.list_tables().await?.contains(&table.to_string()) {

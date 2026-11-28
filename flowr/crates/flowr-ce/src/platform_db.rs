@@ -7,7 +7,7 @@
 //!
 //! - [`LanceDbPlatform`]: the embedded LanceDB at a path (CE, and EE by default).
 //! - `AdbPlatform` (feature `adb-platform`, FlowR EE): ADB platform tables over Arrow
-//!   Flight — an optional upgrade, chosen by the `a3t/a3t-platform-db` resource
+//!   Flight — an optional upgrade, chosen by the `a3t/db_a3t_platform` resource
 //!   (`config.backend: "adb"`, `config.url`, optional `config.flight_url`).
 //!
 //! Choosing ADB is configuration, not failover (G3): when ADB is configured and down,
@@ -68,7 +68,7 @@ pub fn key_filter(key: &[&str], row: &Value) -> String {
 }
 
 /// The resource that names A3T's platform database, and its default path.
-use crate::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 
 /// Where a long-lived component (EE login) finds the platform database: looked up in
 /// the registry on every use, so a [`switch`] takes effect without a restart.
@@ -83,7 +83,7 @@ impl PlatformSource {
         match self {
             PlatformSource::Fixed(db) => Arc::clone(db),
             PlatformSource::Registry { storage, default_path } => {
-                open_platform_db(storage.as_ref(), Some(PLATFORM_DB_RESOURCE), default_path).await
+                open_platform_db(storage.as_ref(), Some(platform_db_resource()), default_path).await
             }
         }
     }
@@ -94,9 +94,9 @@ pub const ADB_PLATFORM_SUPPORTED: bool = cfg!(feature = "adb-platform");
 
 /// The platform database now: `{backend, describe, adb_supported, config}`.
 pub async fn status(storage: &dyn flowr_storage::StorageBackend) -> Value {
-    let (ns, name) = PLATFORM_DB_RESOURCE.split_once('/').unwrap();
+    let (ns, name) = platform_db_resource().split_once('/').unwrap();
     let config = storage.resources().get(ns, name).await.ok().map(|r| r.config).unwrap_or(Value::Null);
-    let db = open_platform_db(storage, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let backend = if db.describe().starts_with("adb:") { "adb" } else { "lancedb" };
     json!({ "backend": backend, "describe": db.describe(), "adb_supported": ADB_PLATFORM_SUPPORTED, "config": config })
 }
@@ -104,10 +104,10 @@ pub async fn status(storage: &dyn flowr_storage::StorageBackend) -> Value {
 /// Move A3T's platform database to `target` (`{"backend": "adb", "url", "flight_url"?}`
 /// or `{"backend": "lancedb", "db_path"?}`): copy every table from the current
 /// backend (replacing the target's copy, so nothing written since an earlier switch
-/// is lost), then point `a3t/a3t-platform-db` at it. Writes made while the copy runs
+/// is lost), then point `a3t/db_a3t_platform` at it. Writes made while the copy runs
 /// may be missed: switch when the console is quiet. Returns `{from, to, tables, rows}`.
 pub async fn switch(storage: &dyn flowr_storage::StorageBackend, target: &Value) -> Result<Value, String> {
-    let (ns, name) = PLATFORM_DB_RESOURCE.split_once('/').unwrap();
+    let (ns, name) = platform_db_resource().split_once('/').unwrap();
     let mut config = storage.resources().get(ns, name).await.ok().map(|r| r.config).unwrap_or_else(|| json!({}));
     if !config.is_object() {
         config = json!({});

@@ -46,7 +46,7 @@ pub(super) fn routes() -> Router<Arc<dyn StorageBackend>> {
 }
 
 async fn table(s: &dyn StorageBackend, name: &str, columns: &[&str]) -> Result<Arc<dyn crate::platform_db::PlatformDb>, Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = columns.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(name, Some(&schema), "create_if_not_exists").await.map_err(internal)?;
     Ok(db)

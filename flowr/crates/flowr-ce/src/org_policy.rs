@@ -37,7 +37,7 @@ use tracing::info;
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 use crate::platform_db::{open_platform_db, PlatformDb};
 
 /// The org's files as they are now: `commit` holds the file's version (`v<n>`).
@@ -94,7 +94,7 @@ pub fn router(storage: Arc<dyn StorageBackend>) -> Router {
 // ── Tables ───────────────────────────────────────────────────────────────────
 
 async fn db(s: &dyn StorageBackend) -> Result<Arc<dyn PlatformDb>, String> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     for (t, cols) in [(FILES, &FILE_COLUMNS[..]), (OFF, &OFF_COLUMNS[..]), (SHADOW, &SHADOW_COLUMNS[..]), (HISTORY, &HISTORY_COLUMNS[..])] {
         let schema: Map<String, Value> = cols.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(t, Some(&schema), "create_if_not_exists").await?;

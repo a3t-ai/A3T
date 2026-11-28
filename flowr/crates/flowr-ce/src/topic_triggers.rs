@@ -319,8 +319,8 @@ mod tests {
     fn trigger(ns: &str) -> Trigger {
         Trigger {
             environment: None, id: "t1".into(), name: "t".into(), namespace: ns.into(),
-            config: TriggerConfig::AdbTopic { resource: "a3t/agent-memory".into(), topic: "orders".into(), filter: None, message_template: None, subscription: None },
-            targets: vec![], enabled: true, status: Default::default(), description: None,
+            config: TriggerConfig::AdbTopic { resource: "a3t/db_a3t_adb".into(), topic: "orders".into(), filter: None, message_template: None, subscription: None },
+            targets: vec![], enabled: true, status: Default::default(), description: None, display_name: None,
         }
     }
 

@@ -2,14 +2,15 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_install
-  version: 1.2.3
+  version: 1.2.4
+  title: Install A3T
   metadata:
     description: >
       Full A3T platform install: the schema, then the platform template rows
       (tmpl_system_agent_engine, tmpl_a3t_agent, tmpl_a3t_service) where missing.
       Idempotent and additive: rows already there (and their published specs) are
       left alone; a missing row points at its flow (spec_yaml "<namespace>/<name>").
-      Requires the a3t-platform-db resource.
+      Requires the db_a3t_platform resource.
 
 metadata:
   a3t:
@@ -33,7 +34,7 @@ do:
         select:
           - id
         limit: 10
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_have: ((if type == "array" then . else [] end) | map(.id))} }'
 
@@ -69,7 +70,7 @@ do:
         operation: insert
         table: template_registry
         records: '${ $context._missing }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
 
   # 5. VERIFY
   - verify:
@@ -84,4 +85,4 @@ do:
           - version
           - tags
         limit: 10
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform

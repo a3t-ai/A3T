@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t-onboarding
   name: flow_a3t_onboarding_ticket
-  version: 1.0.0
+  version: 1.0.1
+  title: Sort a support ticket
   metadata:
     description: >
       Sorts a support ticket: reads its text and decides a category and a

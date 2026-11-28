@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_releases
-  version: 1.0.0
+  version: 1.0.1
+  title: Releases
   metadata:
     description: >
       A flow's releases. Publishing adds a version and makes it the one callers

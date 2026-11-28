@@ -13,7 +13,7 @@ This guide builds one flow that keeps a small knowledge base: notes about refund
 |---|---|
 | `flow_acme_support_refund_notes` | The flow, named `flow_<project>_<what it does>` |
 | `acme-support-refunds` | The semantic space it writes to |
-| `a3t/adb` | The platform ADB resource, where agents' memory lives |
+| `a3t/db_a3t_adb` | The platform ADB resource, where agents' memory lives |
 
 <Steps>
 
@@ -68,7 +68,7 @@ This guide builds one flow that keeps a small knowledge base: notes about refund
          call: adb
          with:
            query: RECALL FROM SEMANTIC NAMESPACE "acme-support-refunds" LIMIT 100
-           _resource: a3t/adb
+           _resource: a3t/db_a3t_adb
          then: end
      - get_note:
          call: adb
@@ -76,7 +76,7 @@ This guide builds one flow that keeps a small knowledge base: notes about refund
            query: RECALL FROM SEMANTIC WHERE key = $key NAMESPACE "acme-support-refunds" LIMIT 1
            variables:
              key: '${ .key }'
-           _resource: a3t/adb
+           _resource: a3t/db_a3t_adb
          then: end
    ```
 
@@ -89,19 +89,19 @@ This guide builds one flow that keeps a small knowledge base: notes about refund
          call: adb
          with:
            query: '${ "STORE INTO SEMANTIC (key = " + (.key | @json) + ", content = " + (.content | @json) + ") NAMESPACE \"acme-support-refunds\"" }'
-           _resource: a3t/adb
+           _resource: a3t/db_a3t_adb
          then: end
      - change_note:
          call: adb
          with:
            query: '${ "UPDATE INTO SEMANTIC WHERE key = " + (.key | @json) + " (content = " + (.content | @json) + ") NAMESPACE \"acme-support-refunds\"" }'
-           _resource: a3t/adb
+           _resource: a3t/db_a3t_adb
          then: end
      - forget_note:
          call: adb
          with:
            query: '${ "FORGET FROM SEMANTIC WHERE key = " + (.key | @json) + " NAMESPACE \"acme-support-refunds\"" }'
-           _resource: a3t/adb
+           _resource: a3t/db_a3t_adb
          then: end
    ```
 

@@ -332,7 +332,7 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
     };
     let (fns, fname) = flow.split_once('/').unwrap_or(("default", flow.as_str()));
     let resource = std::env::var("A3T_ADB_RESOURCE").ok().filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "a3t/agent-memory".to_string());
+        .unwrap_or_else(|| crate::agent_space::ORG_ADB.to_string());
     let topic = canvas_topic(&ns, &name);
     let id = format!("runtime-{ns}-{name}");
     let manager = flowr_ce_agents::trigger_manager();
@@ -355,6 +355,7 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
         enabled: true,
         status: Default::default(),
         description: Some("Runs the deployed flow once per message on the canvas topic (a3t-controller runtime).".into()),
+        display_name: None,
     };
     match manager.create(trigger).await {
         Ok(_) => {
@@ -2687,6 +2688,7 @@ async fn mcp_create_agent(
                     enabled: true,
                     status: flowr_ce_agents::TriggerStatus::Active,
                     description: Some(format!("Agent {} webhook", agent_id)),
+                    display_name: None,
                 }
             }
             "cron" => {
@@ -2710,6 +2712,7 @@ async fn mcp_create_agent(
                     enabled: true,
                     status: flowr_ce_agents::TriggerStatus::Active,
                     description: Some(format!("Agent {} cron", agent_id)),
+                    display_name: None,
                 }
             }
             _ => continue,

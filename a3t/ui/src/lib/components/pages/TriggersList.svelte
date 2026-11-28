@@ -68,7 +68,7 @@
   let formTimezone = $state('');
   let formEventSource = $state('');
   let formEventFilter = $state('');
-  let formTopicRes = $state('a3t/adb');
+  let formTopicRes = $state('a3t/db_a3t_adb');
   let formTopic = $state('');
   let formTopicFilter = $state('');
   let formTargets = $state<TriggerTarget[]>([]);
@@ -225,7 +225,7 @@
     formPath = '/'; formMethod = 'POST'; formMsgTemplate = '';
     formCron = '*/5 * * * *'; formCronMsg = ''; formTimezone = '';
     formEventSource = ''; formEventFilter = '';
-    formTopicRes = 'a3t/adb'; formTopic = ''; formTopicFilter = '';
+    formTopicRes = 'a3t/db_a3t_adb'; formTopic = ''; formTopicFilter = '';
     formTargets = [];
   }
 
@@ -253,7 +253,7 @@
     formPath = t.config.path ?? '/'; formMethod = t.config.method ?? 'POST'; formMsgTemplate = t.config.message_template ?? '';
     formCron = t.config.expression ?? '*/5 * * * *'; formCronMsg = t.config.message ?? ''; formTimezone = t.config.timezone ?? '';
     formEventSource = t.config.source ?? ''; formEventFilter = typeof t.config.filter === 'string' ? t.config.filter : '';
-    formTopicRes = t.config.resource ?? 'a3t/adb'; formTopic = t.config.topic ?? '';
+    formTopicRes = t.config.resource ?? 'a3t/db_a3t_adb'; formTopic = t.config.topic ?? '';
     formTopicFilter = t.config.type === 'adb_topic' && t.config.filter ? JSON.stringify(t.config.filter) : '';
     formTargets = t.targets.map((g) => ({ ...g }));
     step = 'details';
@@ -547,7 +547,7 @@
           <p class="dim">Once per matching minute, however many FlowRs run it.</p>
         {:else if formType === 'adb_topic'}
           <div class="fields">
-            <label class="fld">ADB resource<input type="text" class="mono" bind:value={formTopicRes} placeholder="a3t/adb" /></label>
+            <label class="fld">ADB resource<input type="text" class="mono" bind:value={formTopicRes} placeholder="a3t/db_a3t_adb" /></label>
             <label class="fld">Topic<input type="text" class="mono" bind:value={formTopic} placeholder="orders" /></label>
             <label class="fld full">Only messages where <small>optional; a JSON match</small><input type="text" class="mono" bind:value={formTopicFilter} placeholder={'{"kind": "refund"}'} /></label>
           </div>

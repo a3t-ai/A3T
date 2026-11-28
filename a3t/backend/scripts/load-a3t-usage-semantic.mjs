@@ -12,7 +12,7 @@
  * (Build › Memory › Semantic › Attach, or tool_a3t_agent_memory_attach).
  *
  *   FLOWR_TOKEN_FILE=<file with a console token> node a3t/backend/scripts/load-a3t-usage-semantic.mjs \
- *     --url https://console.dev.a3t.io [--namespace a3t-usage] [--resource a3t/adb] [--dry-run]
+ *     --url https://console.dev.a3t.io [--namespace a3t-usage] [--resource a3t/db_a3t_adb] [--dry-run]
  *
  * Safe to run again: an existing fact (same key) is updated in place. The token is read
  * from the file and never printed. --dry-run prints the AQL and calls nothing.
@@ -26,7 +26,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (
 const DRY = args['dry-run'] === 'true';
 const SOURCE = args.source ?? 'usage';
 const NS = args.namespace ?? (SOURCE === 'docs' ? 'a3t-docs' : 'a3t-usage');
-const [RNS, RNAME] = (args.resource ?? 'a3t/adb').split('/');
+const [RNS, RNAME] = (args.resource ?? 'a3t/db_a3t_adb').split('/');
 const URL_ = (args.url ?? 'https://console.dev.a3t.io').replace(/\/$/, '');
 
 // [subject, predicate, object, confidence, source]
@@ -87,7 +87,7 @@ const FACTS = [
   ['org-default', 'owns', 'support-bot', 1, 'projects'],
   ['org-default', 'owns', 'invoice-checker', 1, 'projects'],
   ['org-default', 'owns', 'sales-researcher', 1, 'projects'],
-  ['org-default', 'stores memory on', 'a3t/adb', 1, 'resources'],
+  ['org-default', 'stores memory on', 'a3t/db_a3t_adb', 1, 'resources'],
   ['claude-cli-max', 'is a', 'model resource', 1, 'resources'],
   ['claude-sonnet', 'is a', 'model resource', 1, 'resources'],
   ['claude-opus', 'is a', 'model resource', 1, 'resources'],

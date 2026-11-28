@@ -186,7 +186,7 @@ export const audit = {
 
 // ── Knowledge Graph (RotatE / ConceptNet over LanceDB) ──
 //
-// Backed by the flow_a3t_knowledge flow → call:rotate handler → a3t-kg-db resource.
+// Backed by the flow_a3t_knowledge flow → call:rotate handler → db_a3t_kg resource.
 // Each triple is { head, relation, tail, weight?, head_type?, tail_type? }.
 
 export type Triple = {

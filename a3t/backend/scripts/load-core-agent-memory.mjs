@@ -5,14 +5,14 @@
  *   knowledge: the FlowR docs (a3t/wwwdocs pages, plus the core agent's own guide)
  *              → system/flow_system_knowledge_ingest → SEMANTIC, namespace system-knowledge
  *   tools:     the platform's own MCP tools (listed here with FLOWR_TOKEN, as
- *              --self-server, default a3t/agent-flows) and any --servers FlowR lists
+ *              --self-server, default a3t/mcp_a3t_agent_flows) and any --servers FlowR lists
  *              itself → system/flow_system_tools_sync → PROCEDURAL, namespace system-tools
  *
  * Safe to run again: unchanged sections and tools are updated in place; removed ones
  * are forgotten.
  *
  *   FLOWR_TOKEN=<bearer> node a3t/backend/scripts/load-core-agent-memory.mjs \
- *     --url https://<flowr> [--resource a3t/adb] [--self-server a3t/agent-flows] [--servers <ns/name>,...] \
+ *     --url https://<flowr> [--resource a3t/db_a3t_adb] [--self-server a3t/mcp_a3t_agent_flows] [--servers <ns/name>,...] \
  *     [--only knowledge|tools] [--dry-run]
  *
  * FLOWR_TOKEN is a user's access token (the console's), never printed. --dry-run
@@ -26,12 +26,12 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DRY = args['dry-run'] === 'true';
 if (!args.url && !DRY) {
-  console.error('usage: FLOWR_TOKEN=… load-core-agent-memory.mjs --url <flowr> [--resource a3t/adb] [--servers a,b] [--only knowledge|tools] [--dry-run]');
+  console.error('usage: FLOWR_TOKEN=… load-core-agent-memory.mjs --url <flowr> [--resource a3t/db_a3t_adb] [--servers a,b] [--only knowledge|tools] [--dry-run]');
   process.exit(2);
 }
-const resource = args.resource ?? 'a3t/adb';
+const resource = args.resource ?? 'a3t/db_a3t_adb';
 const servers = (args.servers ?? '').split(',').filter(Boolean);
-const selfServer = args['self-server'] ?? 'a3t/agent-flows';
+const selfServer = args['self-server'] ?? 'a3t/mcp_a3t_agent_flows';
 
 /// The docs: each page's title (frontmatter) and its text without frontmatter,
 /// imports and JSX component tags (their inner text is kept).

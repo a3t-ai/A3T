@@ -43,7 +43,7 @@ use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
 use crate::handlers::call_adb::{flight_action, resolve_adb};
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 use crate::platform_db::open_platform_db;
 
 pub mod environments;
@@ -52,7 +52,7 @@ pub mod security;
 mod merge_requests;
 
 /// The org's ADB (the agents' memory). One for every org until per-org resources exist.
-pub const ORG_ADB: &str = "a3t/agent-memory";
+pub const ORG_ADB: &str = "a3t/db_a3t_adb";
 pub const TABLE: &str = "agent_memory";
 const COLUMNS: [&str; 5] = ["agent_id", "org_id", "namespace", "updated_by", "updated_at"];
 
@@ -115,7 +115,7 @@ pub async fn set_space(storage: &dyn StorageBackend, agent_id: &str, org_id: &st
     if !valid_namespace(namespace) {
         return Err(format!("namespace {namespace:?}: 1–200 characters, no '|' or '~'"));
     }
-    let db = open_platform_db(storage, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(TABLE, Some(&schema), "create_if_not_exists").await?;
     let row = json!({
@@ -440,7 +440,7 @@ fn new_agent_row(source: &Value, b: &Value, by: &str) -> Result<(String, Value),
 }
 
 async fn write_new_agent(s: &dyn StorageBackend, row: &Value, id: &str, org: &str, ns: &str, by: &str) -> Result<(), Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     db.insert("agent_configs", std::slice::from_ref(row)).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("memory copied into {ns}, but the agent row failed: {e}")))?;
     set_space(s, id, org, ns, by).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("agent {id} created, but its memory space was not recorded: {e}")))
 }
@@ -639,7 +639,7 @@ async fn kill_agent(State(s): St, p: P, Path(id): Path<String>, body: Option<Jso
             return Err(err(StatusCode::BAD_REQUEST, "reason: say why it is stopped (kept in the decision log)"));
         }
         let prev = col(&row, "status");
-        let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
         if prev != "blocked" {
             let mut v = Map::new();
             v.insert("status".into(), json!("blocked"));
@@ -852,7 +852,7 @@ const VERSION_COLUMNS: [&str; 10] = ["agent_id", "version", "template", "flows",
 const DEPLOYMENT_COLUMNS: [&str; 6] = ["agent_id", "environment", "version", "previous", "deployed_by", "deployed_at"];
 
 pub(crate) async fn version_rows(s: &dyn StorageBackend, id: &str) -> Result<Vec<Value>, Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = VERSION_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(VERSIONS, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut rows = query_platform_table(s, VERSIONS, Some(format!("agent_id = {}", sql_quote(id))), 100_000)
@@ -908,7 +908,7 @@ async fn new_version(s: &dyn StorageBackend, row: &Value, sp: &Space, flows: &Va
         "created_by": by,
         "created_at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     db.insert(VERSIONS, std::slice::from_ref(&stored)).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("memory tagged {tag}, but the version row failed: {e}")))?;
     Ok(version_json(&stored))
 }
@@ -987,7 +987,7 @@ pub async fn record_run(s: &dyn StorageBackend, run_id: &str, sp: &Space, branch
         "memory_namespace": sp.namespace, "memory_branch": branch.unwrap_or(BRANCH_MAIN),
         "memory_point": point.map(|p| p.to_string()).unwrap_or_default(), "at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = RUN_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     let written = async {
         db.create_table(RUNS, Some(&schema), "create_if_not_exists").await?;
@@ -1011,7 +1011,7 @@ pub async fn record_usage(s: &dyn StorageBackend, run_id: &str, sp: &Space, llm:
         "prompt_tokens": tokens.0.to_string(), "completion_tokens": tokens.1.to_string(),
         "duration_ms": (took.as_millis() as u64).to_string(), "at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = USAGE_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     let written = async {
         db.create_table(USAGE, Some(&schema), "create_if_not_exists").await?;
@@ -1038,7 +1038,7 @@ fn roll_up(rows: &[Value]) -> Value {
 }
 
 async fn usage_rows(s: &dyn StorageBackend, filter: String) -> Result<Vec<Value>, Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = USAGE_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(USAGE, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     query_platform_table(s, USAGE, Some(filter), 100_000).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
@@ -1073,7 +1073,7 @@ async fn project_usage(State(s): St, p: P, Path(project): Path<String>) -> Respo
 async fn list_runs(State(s): St, p: P, Path(id): Path<String>) -> Response {
     both(async {
         agent_space(s.as_ref(), &who(p), &id, false).await?;
-        let db = open_platform_db(s.as_ref(), Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = open_platform_db(s.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
         let schema: Map<String, Value> = RUN_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(RUNS, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let rows = query_platform_table(s.as_ref(), RUNS, Some(format!("agent_id = {}", sql_quote(&id))), 1000).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1082,7 +1082,7 @@ async fn list_runs(State(s): St, p: P, Path(id): Path<String>) -> Response {
 }
 
 async fn deployment_rows(s: &dyn StorageBackend, id: &str) -> Result<Vec<Value>, Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = DEPLOYMENT_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(DEPLOYMENTS, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     query_platform_table(s, DEPLOYMENTS, Some(format!("agent_id = {}", sql_quote(id))), 1000).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
@@ -1127,7 +1127,7 @@ async fn write_pin(s: &dyn StorageBackend, id: &str, environment: &str, version:
         "agent_id": id, "environment": environment, "version": version, "previous": previous,
         "deployed_by": by, "deployed_at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     db.upsert(DEPLOYMENTS, &["agent_id", "environment"], std::slice::from_ref(&row)).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(row)
 }

@@ -128,7 +128,7 @@ try {
   };
 
   await must('create_resource', { namespace: 'a3t', name: 'adb', type_ref: 'adb', config: { url: adbUrl, flight_url: flightUrl } });
-  await must('create_resource', { namespace: 'a3t', name: 'a3t-platform-db', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
+  await must('create_resource', { namespace: 'a3t', name: 'db_a3t_platform', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
   for (const f of ['system/flow_system_base.yaml', 'system/flow_system_error_handler.yaml', 'system/flow_system_agent_control_install.yaml', 'a3t/flow_a3t_agent_control.yaml']) {
     const r = await tool('create_flow', { yaml: readFileSync(join(FLOWS, f), 'utf8') });
     check(`load ${f}`, !r.isError, r.text);
@@ -151,7 +151,7 @@ ${tableStep('create-agent-events')}
 do:
   - q:
       call: lancedb
-      with: { operation: query, table: '\${ .table }', filter: '\${ .filter }', limit: 100, _resource: a3t/a3t-platform-db }
+      with: { operation: query, table: '\${ .table }', filter: '\${ .filter }', limit: 100, _resource: a3t/db_a3t_platform }
 ` });
   await must('create_flow', { yaml: `document: { dsl: '1.0.3', namespace: a3t, name: ctl-test-seed, version: '1.0.0' }
 do:
@@ -162,7 +162,7 @@ do:
         table: template_registry
         records:
           - { id: tpl-support, org_id: org-default, name: support-agent, version: '2.1.0', source: system, spec_yaml: 'system/tmpl_system_agent_engine', digest: '', signed_by: '', tags: '', vertical: '', published: 'true', created_by: test, created_at: '2026-11-12', updated_at: '2026-11-12' }
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
 ` });
   check('seed template', !(await run('a3t', 'ctl-test-seed', {})).isError);
   const ctl = input => run('a3t', 'flow_a3t_agent_control', { org_id: 'org-default', user_id: 'tester', ...input });
@@ -207,7 +207,7 @@ do:
         table: agent_configs
         records:
           - { id: '\${ .id }', org_id: org-default, name: '\${ .id }', template_id: tpl-support, template_version: '2.1.0', mode: persistent, variables: '\${ .variables }', resource_bindings: '{}', namespace: acme, status: draft, created_by: test, created_at: x, updated_at: x }
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
 ` });
   const parentVars = JSON.stringify({ system_prompt: 'You help Acme customers.', llm_resource: 'a3t/x' });
   await run('a3t', 'ctl-test-fork-row', { id: 'agt-fork-ok', variables: parentVars });

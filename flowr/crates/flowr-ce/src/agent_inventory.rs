@@ -284,9 +284,9 @@ mod tests {
         let agent = |mcp: &str, tools: Value| json!({ "id": "a", "name": "a", "variables": json!({ "mcp_servers": [mcp], "enabled_tools": tools }).to_string() });
         assert_eq!(row_of(&agent("acme/github", json!(["merge_pr"])), &[], None, None)["risk"], "high");
         assert_eq!(row_of(&agent("acme/github", json!(["merge_pr"])), &[], Some("kind: a3t/policy\nname: p\negress: [api.github.com]\n"), None)["risk"], "medium");
-        assert_eq!(row_of(&agent("a3t/agent-flows", json!(["delete_flow"])), &[], None, None)["risk"], "high");
-        assert_eq!(row_of(&agent("a3t/agent-flows", json!(["list_flows"])), &[], None, None)["risk"], "low");
+        assert_eq!(row_of(&agent("a3t/mcp_a3t_agent_flows", json!(["delete_flow"])), &[], None, None)["risk"], "high");
+        assert_eq!(row_of(&agent("a3t/mcp_a3t_agent_flows", json!(["list_flows"])), &[], None, None)["risk"], "low");
         let key = json!({ "revoked_at": "", "expires_at": "" });
-        assert_eq!(row_of(&agent("a3t/agent-flows", json!(["list_flows"])), &[key], None, None)["risk"], "high");
+        assert_eq!(row_of(&agent("a3t/mcp_a3t_agent_flows", json!(["list_flows"])), &[key], None, None)["risk"], "high");
     }
 }

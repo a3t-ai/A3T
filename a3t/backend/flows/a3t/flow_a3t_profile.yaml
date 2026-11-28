@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_profile
-  version: 1.1.0
+  version: 1.1.1
+  title: Profile and handle
   metadata:
     description: >
       The caller's profile handle — the owner part of their personal projects'
@@ -47,7 +48,7 @@ do:
       table: profiles
       filter: user_id = "${ $context._me }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_mine: .}'
 - route:
@@ -102,7 +103,7 @@ do:
       table: profiles
       filter: handle = "${ $context._args.handle }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_profile: .}'
 - find-org:
@@ -112,7 +113,7 @@ do:
       table: orgs
       filter: slug = "${ $context._args.handle }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_org: .}'
 - free:
@@ -138,7 +139,7 @@ do:
         email: '${ $context._args.email // "" }'
         name: '${ $context._args.name // "" }'
         created_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - claimed:
     set:
       ok: true
@@ -181,7 +182,7 @@ do:
       table: profiles
       filter: handle = "${ $context._args.handle }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_profile: .}'
 - rename-taken-org:
@@ -191,7 +192,7 @@ do:
       table: orgs
       filter: slug = "${ $context._args.handle }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_org: .}'
 - rename-free:
@@ -207,7 +208,7 @@ do:
       operation: query
       table: projects
       limit: 5000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_projects: .}'
 # <old>-<name> → <new>-<name> for each project the person owns personally.
@@ -259,7 +260,7 @@ do:
               namespace: '${ $_m.to }'
               owner: '${ $context._args.handle }'
               updated_at: '${ now | todate }'
-            _resource: a3t/a3t-platform-db
+            _resource: a3t/db_a3t_platform
       - rename-agents:
           if: '${ $context._dry | not }'
           try:
@@ -272,7 +273,7 @@ do:
                   filter: namespace = "${ $_m.from }"
                   values:
                     namespace: '${ $_m.to }'
-                  _resource: a3t/a3t-platform-db
+                  _resource: a3t/db_a3t_platform
           catch:
             do:
             - rename-agents-none:
@@ -301,7 +302,7 @@ do:
       filter: user_id = "${ $context._me }"
       values:
         handle: '${ $context._args.handle }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 # The onboarding record names the demo project (no table on an install that never onboarded anyone).
 - rename-onboarding:
     try:
@@ -315,7 +316,7 @@ do:
             values:
               handle: '${ $context._args.handle }'
               project: '${ $context._args.handle + "-demo" }'
-            _resource: a3t/a3t-platform-db
+            _resource: a3t/db_a3t_platform
     catch:
       do:
       - rename-onboarding-none:

@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_canvas
-  version: 1.0.0
+  version: 1.0.1
+  title: Canvases
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -37,7 +38,7 @@ do:
       table: canvas_specs
       filter: org_id = "${ .input.org_id }"
       limit: 100
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -52,7 +53,7 @@ do:
       table: canvas_specs
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -89,7 +90,7 @@ do:
         created_by: ${ $context._cv_user }
         created_at: ${ $context._cv_ts }
         updated_at: ${ $context._cv_ts }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -108,7 +109,7 @@ do:
         event_type: created
         payload: '{}'
         created_at: ${ $context._cv_ts }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -129,7 +130,7 @@ do:
         generation: ${ .input.data.generation // "1" }
         status: ${ .input.data.status // "draft" }
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -144,7 +145,7 @@ do:
       operation: delete
       table: canvas_specs
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -160,7 +161,7 @@ do:
       table: canvas_events
       filter: canvas_id = "${ .input.id }"
       limit: 50
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:

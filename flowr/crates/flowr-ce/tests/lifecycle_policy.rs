@@ -28,8 +28,8 @@ async fn a_deny_blocks_each_lifecycle_action() {
     let dir = tempfile::tempdir().unwrap();
     let storage: Arc<dyn StorageBackend> = flowr_ce::init_storage(dir.path().to_str().unwrap()).await.unwrap();
     let db_path = dir.path().join("platform.lance");
-    storage.resources().create(Resource::new("a3t-platform-db", "lancedb", json!({ "db_path": db_path.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
-    let db = flowr_ce::platform_db::open_platform_db(storage.as_ref(), Some(flowr_ce::handlers::call_lancedb::PLATFORM_DB_RESOURCE), flowr_ce::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+    storage.resources().create(Resource::new("db_a3t_platform", "lancedb", json!({ "db_path": db_path.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
+    let db = flowr_ce::platform_db::open_platform_db(storage.as_ref(), Some(flowr_ce::handlers::call_lancedb::platform_db_resource()), flowr_ce::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
     db.insert("agent_configs", &[json!({ "id": "bot", "org_id": "o", "name": "Bot", "template_id": "t", "template_version": "1", "namespace": "acme" })]).await.unwrap();
     flowr_ce::agent_space::set_space(storage.as_ref(), "bot", "o", "acme--bot", "me").await.unwrap();
 

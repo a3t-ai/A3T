@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_templates
-  version: 1.2.0
+  version: 1.2.1
+  title: Templates
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -34,7 +35,7 @@ do:
       table: template_registry
       filter: org_id = "${ .input.org_id }"
       limit: 100
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -51,7 +52,7 @@ do:
       table: template_registry
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -99,7 +100,7 @@ do:
       table: template_registry
       filter: (name = "${ $context._cr_name }" OR id = "${ $context._cr_id }") AND org_id = "${ $context._cr_org }"
       limit: 100
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -143,7 +144,7 @@ do:
         tags: ${ $context._cr_tags }
         vertical: ${ $context._cr_vertical }
         updated_at: ${ $context._cr_ts }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -181,7 +182,7 @@ do:
         created_by: ${ $context._cr_user }
         created_at: ${ $context._cr_ts }
         updated_at: ${ $context._cr_ts }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -206,7 +207,7 @@ do:
         signed_by: ${ .input.data.signed_by // "" }
         published: ${ .input.data.published // "false" }
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -221,7 +222,7 @@ do:
       operation: delete
       table: template_registry
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:

@@ -2,7 +2,7 @@
 // it, your test conversations with it, and its deployment — loaded once and
 // shared by every tab. The page makes one per agent (and again after it
 // changes the deployment).
-import {
+import { chatTrigger,
   factsOf, servingRuns, decisionsFor, conversationsWith, placementOf,
   type AgentRec, type TemplateRec, type Run, type Decision, type Placement,
 } from './agentData';
@@ -91,7 +91,7 @@ export class AgentLive {
     const r = await mcpCall('list_triggers', {});
     let d: any = r.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = []; } }
     const list: any[] = Array.isArray(d) ? d : d?.triggers ?? [];
-    const t = list.find((x) => x?.name === `agent-${this.agent.id}-chat`) ?? (ep ? list.find((x) => x?.config?.path === ep) : null);
+    const t = list.find((x) => x?.name === chatTrigger(this.agent.id)) ?? (ep ? list.find((x) => x?.config?.path === ep) : null);
     this.trigger = t ? { id: t.id, name: t.name, path: t.config?.path ?? '', enabled: t.enabled !== false && t.status !== 'paused' } : null;
   }
 }
