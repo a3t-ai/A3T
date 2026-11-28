@@ -570,9 +570,7 @@
           tags={c.tags}
           meta={c.meta}
           project={p.name}
-          actionLabel="Work in this project"
           onclick={() => openDetail(p.name)}
-          onaction={() => setProject(p.name)}
         />
       {/each}
     </div>
@@ -879,7 +877,6 @@
             </div>
           {/if}
         {/if}
-        <div class="pj-row"><button class="pj-btn" onclick={() => setProject(info.namespace)}>Work in this project</button></div>
       </div>
 
     {:else if tab === 'contents' && info}
