@@ -474,6 +474,10 @@ export const onboardingApi = {
 export const profileApi = {
   get: () => projectFlow('flow_a3t_profile', { action: 'get' }),
   claim: (handle: string, email?: string, name?: string) => projectFlow('flow_a3t_profile', { action: 'claim', handle, email, name }),
+  /** Change your handle: every personal project <old>-<name> moves to <new>-<name>.
+   *  A preview (what would move, and who else refers to it) unless `dry_run` is false. */
+  rename: (handle: string, dry_run = true) => projectFlow('flow_a3t_profile', { action: 'rename', handle, dry_run }) as
+    Promise<{ ok: boolean; data?: { from: string; to?: string; moves: { from: string; to: string; flows: string[]; resources: string[]; triggers: string[]; external_references: string[] }[] }; error?: string }>,
 };
 
 export const orgsApi = {
@@ -909,6 +913,7 @@ const A3T_TOOLS: Record<string, { agent: string; obj: string; wrap: boolean; dfl
   flow_a3t_projects: { agent: 'agent_a3t_projects', obj: 'project', wrap: false, dflt: 'list' },
   flow_a3t_orgs: { agent: 'agent_a3t_projects', obj: 'org', wrap: false, dflt: 'list' },
   flow_a3t_profile: { agent: 'agent_a3t_projects', obj: 'profile', wrap: false, dflt: 'get' },
+  flow_a3t_onboarding: { agent: 'agent_a3t_projects', obj: 'onboarding', wrap: false, dflt: 'get' },
   flow_a3t_users: { agent: 'agent_a3t_projects', obj: 'user', wrap: true },
   flow_a3t_resources: { agent: 'agent_a3t_resources', obj: 'resource', wrap: true },
   flow_a3t_settings: { agent: 'agent_a3t_resources', obj: 'setting', wrap: true },

@@ -777,7 +777,7 @@
         {#if !profile}
           <div class="pj-box">
             <h4>Choose your handle</h4>
-            <p class="pj-note">Your personal projects are named after it: <span class="mono">{handleDraft || 'you'}-orders</span>. It's yours for good, shared with no org.</p>
+            <p class="pj-note">Your personal projects are named after it: <span class="mono">{handleDraft || 'you'}-orders</span>. You can change it later in your profile; your personal projects move with it.</p>
             <div class="pj-row">
               <input class="mono" bind:value={handleDraft} placeholder="your-handle" />
               <button class="pj-btn primary" onclick={claimHandle} disabled={saving || !handleDraft.trim()}>Claim</button>

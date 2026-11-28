@@ -2,15 +2,17 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_onboarding
-  version: 1.0.2
+  version: 1.1.0
   metadata:
     description: >
-      A new person's first run. Someone who signed up with Google, GitHub or
-      LinkedIn gets a handle of their own and one project, the demo project
-      <handle>-demo, which only they see. The console calls { action: start }
-      after every sign-in: it sets up a person who is new and is a no-op for
-      everyone else (anyone in an org, anyone who already has projects, admins,
-      viewers). { action: get } answers the state only.
+      A person's first run. The console calls { action: start } after every
+      sign-in. Everyone signed in gets a handle of their own if they have none
+      (made from their email; they can change it later, flow_a3t_profile
+      rename). Someone new — who signed up with Google, GitHub or LinkedIn:
+      may build, is in no org and owns no project — also gets one project, the
+      personal demo project <handle>-demo, which only they see. For everyone
+      else start is a no-op after the handle. { action: get } answers the
+      state only.
       Input: { action: start | get, email?, name? }.
       Output: { ok, onboarding? (user_id, handle, project, step, created_at),
       created?, eligible?, error? }. The caller is $context._principal.
@@ -118,11 +120,9 @@ do:
       _resource: a3t/a3t-platform-db
     export:
       as: '{_myprojects: .}'
-- eligible:
+# Everyone gets a handle first; only a newcomer also gets the demo project.
+- handle-first:
     switch:
-    - not-a-newcomer:
-        when: '${ ($context._newcomer_role | not) or ($context._myorgs | length) > 0 or ($context._myprojects | length) > 0 }'
-        then: not-eligible
     - has-handle:
         when: '${ ($context._profile | length) > 0 }'
         then: use-handle
@@ -132,6 +132,7 @@ do:
     set:
       ok: true
       eligible: false
+      handle: '${ $context._handle }'
       # Why not: the role (staff or viewer), an org, or projects of their own.
       reason: '${ if ($context._newcomer_role | not) then "role" elif ($context._myorgs | length) > 0 then "org" else "projects" end }'
       onboarding: null
@@ -193,7 +194,7 @@ do:
         when: '${ ($context._claim.ok // false) | not }'
         then: claim-failed
     - default:
-        then: make-project
+        then: newcomer-check
 - claim-failed:
     set:
       ok: false
@@ -204,6 +205,14 @@ do:
       _handle: '${ $context._profile[0].handle }'
     export:
       as: "."
+    then: newcomer-check
+- newcomer-check:
+    switch:
+    - not-a-newcomer:
+        when: '${ ($context._newcomer_role | not) or ($context._myorgs | length) > 0 or ($context._myprojects | length) > 0 }'
+        then: not-eligible
+    - default:
+        then: make-project
 
 # ── the demo project, theirs alone ──
 - make-project:

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { currentUser, userRole, actingAs, actAs } from '$lib/stores/auth';
-  import { changePassword as apiChangePassword, loadDirectory, type DirectoryUser } from '$lib/services/api';
+  import { changePassword as apiChangePassword, loadDirectory, profileApi, type DirectoryUser } from '$lib/services/api';
+  import { getProfile, getProject, setProject, loadProjects } from '$lib/stores/context.svelte.ts';
 
   let { open = $bindable(false) } = $props();
 
@@ -31,6 +32,41 @@
     }
   });
 
+
+  // ── Handle: names your personal projects (<handle>-<project>). Given at your
+  // first sign-in; changing it moves every personal project with it. ──
+  const HANDLE = /^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$/;
+  const handle = $derived(getProfile()?.handle ?? '');
+  let handleDraft = $state('');
+  let handleBusy = $state(false);
+  let handleMsg = $state('');
+  let handleOk = $state(false);
+  type Move = { from: string; to: string; flows: string[]; resources: string[]; triggers: string[]; external_references: string[] };
+  let handlePlan = $state<Move[] | null>(null);
+  function handleEdit() { handlePlan = null; handleMsg = ''; handleOk = false; }
+  async function handlePreview(e: Event) {
+    e.preventDefault();
+    const h = handleDraft.trim().toLowerCase();
+    if (!HANDLE.test(h)) { handleMsg = 'A handle is 2–24 lowercase letters, digits and dashes, starting and ending with a letter or digit.'; return; }
+    handleBusy = true; handleMsg = ''; handleOk = false;
+    const r = await profileApi.rename(h, true);
+    handleBusy = false;
+    if (!r.ok) { handleMsg = r.error ?? 'Could not check that handle.'; return; }
+    handlePlan = r.data?.moves ?? [];
+  }
+  async function handleChange() {
+    const h = handleDraft.trim().toLowerCase();
+    handleBusy = true; handleMsg = '';
+    const r = await profileApi.rename(h, false);
+    handleBusy = false;
+    if (!r.ok) { handleMsg = r.error ?? 'Could not change your handle.'; return; }
+    const moved = r.data?.moves ?? [];
+    const here = moved.find((m) => m.from === getProject());
+    await loadProjects(true);
+    if (here) setProject(here.to);
+    handlePlan = null; handleDraft = ''; handleOk = true;
+    handleMsg = `Your handle is now @${h}.` + (moved.length ? ` ${moved.length} project${moved.length > 1 ? 's' : ''} moved.` : '');
+  }
 
   // ── Preferences ──
   let theme = $state('system');
@@ -173,6 +209,37 @@
               </div>
               <div class="pm-field"><label for="pm-email">Email</label><input id="pm-email" type="email" value={email} readonly /></div>
               <p class="pm-msg">These come from your sign-in account. To change them, ask a SecurityAdmin (Security › Identity) or your organisation's identity provider.</p>
+
+              <h3 class="pm-h3gap">Handle</h3>
+              <p class="pm-note">Your personal projects are named after it: <span class="mono">{handle || 'you'}-demo</span>. Change it and every personal project moves with it, with its flows, resources, triggers and agents.</p>
+              <form onsubmit={handlePreview}>
+                <div class="pm-row">
+                  <div class="pm-field"><label for="pm-handle-now">Current</label><input id="pm-handle-now" class="mono" value={handle ? `@${handle}` : '—'} readonly /></div>
+                  <div class="pm-field"><label for="pm-handle-new">New handle</label><input id="pm-handle-new" class="mono" bind:value={handleDraft} oninput={handleEdit} placeholder="new-handle" autocomplete="off" /></div>
+                </div>
+                {#if !handlePlan}
+                  <div class="pm-actions"><button type="submit" class="pm-save" disabled={handleBusy || !handleDraft.trim() || !handle}>{handleBusy ? 'Checking…' : 'Check'}</button></div>
+                {/if}
+              </form>
+              {#if handlePlan}
+                {#if handlePlan.length}
+                  <ul class="pm-moves">
+                    {#each handlePlan as m}
+                      <li><span class="mono">{m.from}</span> → <span class="mono">{m.to}</span>
+                        <em>{m.flows.length} flows · {m.resources.length} resources · {m.triggers.length} triggers</em>
+                        {#if m.external_references.length}<div class="pm-msg">Referred to from outside the project, which will need updating: {m.external_references.join(', ')}</div>{/if}
+                      </li>
+                    {/each}
+                  </ul>
+                {:else}
+                  <p class="pm-note">You have no personal projects; only the handle changes.</p>
+                {/if}
+                <div class="pm-actions">
+                  <button type="button" class="pm-save" disabled={handleBusy} onclick={handleChange}>{handleBusy ? 'Changing…' : `Change to @${handleDraft.trim().toLowerCase()}`}</button>
+                  <button type="button" class="pm-revoke" onclick={handleEdit}>Cancel</button>
+                </div>
+              {/if}
+              {#if handleMsg}<p class="pm-msg" class:ok={handleOk}>{handleMsg}</p>{/if}
             </div>
 
           {:else if propNode === 'preferences'}
@@ -280,6 +347,10 @@
 {/if}
 
 <style>
+  .pm-h3gap { margin-top: 28px; }
+  .pm-moves { list-style: none; padding: 0; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+  .pm-moves em { display: block; font-style: normal; color: var(--text-3); font-size: 12px; margin-top: 2px; }
+  .mono { font-family: var(--font-mono, ui-monospace, monospace); }
   /* Slide-panel styles mirror templates/agent-engine (.slide-panel / .sp-*). */
   .slide-overlay {
     position: fixed; inset: 0; background: rgba(0,0,0,0.12); z-index: 100;
