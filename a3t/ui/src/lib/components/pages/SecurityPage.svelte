@@ -16,7 +16,8 @@
   import OrgSecurity from '$lib/components/security/OrgSecurity.svelte';
   import AgentInventory from '$lib/components/security/AgentInventory.svelte';
   import AgentSecurity from '$lib/components/agent/AgentSecurity.svelte';
-  import { securityPolicies, idp, audit, getEdition, mcpCall, people as peopleApi, type PolicyTestBody, type AuditPeople, type AuditPerson } from '$lib/services/api';
+  import { displayName } from '$lib/core/naming';
+  import { agentSpaceApi, securityPolicies, idp, audit, getEdition, mcpCall, people as peopleApi, type PolicyTestBody, type AuditPeople, type AuditPerson } from '$lib/services/api';
   import { getActivePanel, navigateTo, navigateToDetail } from '$lib/stores/panels.svelte.ts';
   import { getProject, namespacesFor, allProjectNamespaces, loadProjects } from '$lib/stores/context.svelte.ts';
   import { bumpItems } from '$lib/stores/apps.svelte.ts';
@@ -30,6 +31,8 @@
   let view = $state<'policy' | 'identity' | 'org' | 'new' | 'agents' | 'agentpol' | null>(null);
   /// agentpol:<id> — an agent's rules (its own and what it inherits), as in its Security tab.
   let polAgent = $state<any>(null);
+  /// The agent's compiled Cedar: its own, then each ancestor's (live inheritance).
+  let polCedar = $state<{ label: string; cedar: string }[] | null>(null);
   let invOrg = $state('');
   let orgH = $state('');
   let orgProject = $state('');
@@ -67,6 +70,13 @@
       const aid = id.slice('agentpol:'.length); pol = null; polAgent = null; view = 'agentpol';
       const la = await mcpCall('list_agents', {});
       polAgent = ((la.ok ? (la.data?.agents ?? la.data ?? []) : []) as any[]).find((a) => a.id === aid) ?? { id: aid, name: aid, namespace: '', mode: '', status: '' };
+      polCedar = null;
+      const sp = await agentSpaceApi.security(aid);
+      const pp: any = sp.ok ? sp.data?.policy : null;
+      polCedar = [
+        ...(pp?.cedar ? [{ label: 'Its own rules', cedar: pp.cedar }] : []),
+        ...((pp?.inherited ?? []) as any[]).filter((i) => i.cedar).map((i) => ({ label: `Inherited from ${i.from}`, cedar: i.cedar })),
+      ];
       return;
     }
     // org:<handle>[:<tab>] — the org's identity; orgfiles:<handle> — its policy files.
@@ -297,6 +307,10 @@
     { id: 'decisions', label: 'Decisions', icon: '<rect x="2" y="1" width="12" height="14" rx="1.5"/><path d="M5 5h6M5 8h6M5 11h3"/>', hint: 'What it decided recently' },
   ];
   const policySteps = $derived(infosec ? POLICY_STEPS : POLICY_STEPS.filter((x) => x.id === 'overview' || x.id === 'policy'));
+  const AGENTPOL_STEPS = [
+    { id: 'overview', label: 'Overview', icon: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="M5 6h6M5 9h4"/>', hint: 'What it can reach, what it is bound to, and its own rules' },
+    { id: 'policy', label: 'Policy', icon: '<path d="M8 1l5.5 2.2v4c0 3.5-2.3 6.4-5.5 7.6C4.8 13.6 2.5 10.7 2.5 7.2v-4L8 1z"/>', hint: 'The Cedar its rules compile to, and what it inherits' },
+  ];
   const ID_STEPS = [
     { id: 'overview', label: 'Overview', icon: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="M5 6h6M5 9h4"/>', hint: 'The sign-in provider, and how its roles become A3T roles' },
     { id: 'users', label: 'Users', icon: '<circle cx="8" cy="5" r="2.5"/><path d="M3 13a5 5 0 0110 0"/>', hint: 'Who can sign in, and their roles' },
@@ -437,7 +451,27 @@
     <OrgSecurity org={orgH} section={orgSection} project={orgProject} bind:tab />
 
   {:else if view === 'agentpol'}
-    {#if polAgent}<div class="agentpol"><AgentSecurity agent={polAgent} /></div>{:else}<p class="dim">Loading…</p>{/if}
+    <div class="panel-layout">
+      <PropertiesTree icon="AR" color="#5530a8" name={polAgent ? `${displayName(polAgent)} — rules` : 'Agent rules'} meta={polAgent ? `agent rules · ${polAgent.namespace}` : ''} nodes={[]} steps={AGENTPOL_STEPS} activeNode={tab} onselect={(id) => (tab = id)} />
+      <div class="panel-col"><div class="panel-content"><div class="pf">
+        <WizardHead step={AGENTPOL_STEPS.find((s) => s.id === tab)} />
+        {#if !polAgent}<p class="dim">Loading…</p>
+        {:else if tab === 'overview'}<AgentSecurity agent={polAgent} />
+        {:else}
+          <section class="agt">
+          {#if polCedar === null}<p class="dim">Reading its policy…</p>
+          {:else if polCedar.length}
+            {#each polCedar as c (c.label)}
+              <div class="card">
+                <div class="card-head"><h3>{c.label}</h3><span>read only — compiled from its rules; change them in Overview</span></div>
+                <textarea class="cedar" rows="12" spellcheck="false" readonly value={c.cedar}></textarea>
+              </div>
+            {/each}
+          {:else}<p class="empty">No rules of its own or inherited: only the baseline and its project's policies apply.</p>{/if}
+          </section>
+        {/if}
+      </div></div></div>
+    </div>
   {:else if view === 'agents'}
     <AgentInventory org={invOrg} />
 
