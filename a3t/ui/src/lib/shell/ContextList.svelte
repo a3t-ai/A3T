@@ -301,7 +301,7 @@
         <span class="ctx-icon-sq" style:background={color}>{initials(item.label)}</span>
       {/if}
       <span class="ctx-text">
-        <span class="ctx-label"><span class="ctx-name">{item.label}</span>{#if item.namespace && !groups}<span class="ctx-ns">{item.namespace}</span>{/if}</span>
+        <span class="ctx-label"><span class="ctx-name">{item.label}</span>{#if item.namespace && !groups && !item.ref && item.namespace !== getProject()}<span class="ctx-ns">{item.namespace}</span>{/if}</span>
         {#if item.ref && item.ref !== item.label}<span class="ctx-ref">{item.ref}</span>{/if}
         {#if item.sub}<span class="ctx-sub">{item.sub}</span>{/if}
       </span>
