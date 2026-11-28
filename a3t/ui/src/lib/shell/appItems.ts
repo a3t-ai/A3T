@@ -454,11 +454,14 @@ async function loadAll(source: string): Promise<AppItem[]> {
     // The rules of the agents in your own projects: their own, and what they inherit.
     const { ownSpaces } = await import('$lib/stores/auth');
     const { get } = await import('svelte/store');
-    const own = get(ownSpaces);
-    if (own.length) {
+    // The project picked in the top bar (for whoever may see it: the server
+    // answers only agents they can read), else the projects you own.
+    // InfoSec (SuperAdmin, SecurityAdmin) sees every project's.
+    const scope: string[] | null = getProject() ? [getProject()] : infosec ? null : get(ownSpaces);
+    if (scope === null || scope.length) {
       const { agentSpaceApi } = await import('$lib/services/api');
       const la = await mcpCall('list_agents', {});
-      const here = (la.ok ? rows(la.data, 'agents') : []).filter((a: any) => own.includes(a.namespace) && (!getProject() || a.namespace === getProject()));
+      const here = (la.ok ? rows(la.data, 'agents') : []).filter((a: any) => scope === null || scope.includes(a.namespace));
       const secs = await Promise.all(here.map(async (a: any) => [a, await agentSpaceApi.security(a.id)] as const));
       for (const [a, r] of secs) {
         const p = r.ok ? r.data?.policy : null;
