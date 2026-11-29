@@ -107,9 +107,9 @@ try {
   await must('create_resource', { namespace: 'a3t', name: 'stub-llm', type_ref: 'llm', config: { provider: 'openai', api_url: `http://127.0.0.1:${llmPort}`, api_key: 'stub', model: 'stub' } });
   await must('create_resource', { namespace: 'a3t', name: 'db_a3t_adb', type_ref: 'adb', config: { url: adbUrl, flight_url: flightUrl } });
   await must('create_resource', { namespace: 'a3t', name: 'db_a3t_platform', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
-  // Flows name the versions they extend (flow_system_base@1.0.0, the engine @2.2.0):
-  // on a cluster those are in each flow's history. Here, that version first, then today's.
-  const history = { 'system/flow_system_base.yaml': '1.0.0', 'system/tmpl_system_agent_engine.yaml': '2.2.0' };
+  // Flows pin the versions they extend, which are today's files (pins checked by
+  // the flows' extends check); nothing older needs loading first.
+  const history = {};
   for (const f of ['system/flow_system_base.yaml', 'system/flow_system_error_handler.yaml', 'system/flow_system_agent_turn.yaml', 'system/tmpl_system_agent_engine.yaml', 'a3t/tmpl_a3t_agent.yaml', 'a3t/flow_a3t_agent_tests.yaml']) {
     const yaml = readFileSync(join(FLOWS, f), 'utf8');
     if (history[f]) await must('create_flow', { yaml: yaml.replace(/^(  version: )'?[\d.]+'?$/m, `$1'${history[f]}'`) });

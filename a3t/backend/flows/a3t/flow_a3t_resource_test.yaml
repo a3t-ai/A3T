@@ -2,11 +2,11 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_resource_test
-  version: 1.0.2
+  version: 1.0.3
   title: Test a resource
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 do:
 - route:
     switch:

@@ -30,7 +30,7 @@ document:
 
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
     durability: transient
 
 do:

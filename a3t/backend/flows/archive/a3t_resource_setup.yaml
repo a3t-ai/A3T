@@ -9,7 +9,7 @@ apiVersion: workflow.a3t.io/v1alpha1
 kind: Flow
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
   name: flow_system_resource_setup
   namespace: system
 

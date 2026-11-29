@@ -133,10 +133,6 @@ try {
   // The org's ADB, as an install names it (agent memory: agent_space::ORG_ADB).
   await must('create_resource', { namespace: 'a3t', name: 'db_a3t_adb', type_ref: 'adb', config: { url: adbUrl, flight_url: flightUrl } });
   await must('create_resource', { namespace: 'a3t', name: 'db_a3t_platform', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
-  // The platform flows pin system/flow_system_base@1.0.0 while the file is 1.0.1 now:
-  // the 1.0.0 the flows name is loaded first (an install has it in its history).
-  const base = readFileSync(join(FLOWS, 'system/flow_system_base.yaml'), 'utf8');
-  check('load system/flow_system_base@1.0.0', !(await tool('create_flow', { yaml: base.replace(/^  version: .*$/m, '  version: 1.0.0') })).isError);
   for (const f of ['system/flow_system_base.yaml', 'system/flow_system_error_handler.yaml', 'system/flow_system_agent_control_install.yaml', 'a3t/flow_a3t_agent_control.yaml']) {
     const r = await tool('create_flow', { yaml: readFileSync(join(FLOWS, f), 'utf8') });
     check(`load ${f}`, !r.isError, r.text);

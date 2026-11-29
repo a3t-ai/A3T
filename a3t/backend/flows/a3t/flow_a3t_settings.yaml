@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_settings
-  version: 1.1.0
+  version: 1.1.1
   title: Settings
 # Key/value platform settings, org-scoped. Anyone signed in reads them; only a
 # SuperAdmin changes them (they set up the platform for everyone). Each action is a single lancedb
@@ -12,7 +12,7 @@ document:
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
     durability: transient
 do:
 - route:

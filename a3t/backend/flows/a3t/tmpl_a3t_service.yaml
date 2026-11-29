@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_service
-  version: '1.0.2'
+  version: '1.0.3'
   title: Service agent
   metadata:
     description: >
@@ -17,7 +17,7 @@ document:
 
 metadata:
   a3t:
-    extends: system/tmpl_system_agent_engine@2.2.0
+    extends: system/tmpl_system_agent_engine@2.2.2
 
 do:
   - service:

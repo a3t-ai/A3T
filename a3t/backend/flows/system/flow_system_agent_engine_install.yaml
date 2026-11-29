@@ -13,7 +13,7 @@ document:
 
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 
 do:
   # One row per agent turn, written by the core agent. Same schema as the
