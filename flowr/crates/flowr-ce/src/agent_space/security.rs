@@ -215,7 +215,7 @@ pub(crate) async fn save_policy(s: &dyn StorageBackend, principal: &Principal, i
     // Checked before it is stored: a policy that doesn't compile is never saved.
     let compiled = gate.compile_agent_policy(&project_of(&row), id, policy).await
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    let org = org_slug(s, &row).await;
+    let org = owner_of_row(s, &row).await.unwrap_or_default();
     if approved.is_none() && !org.is_empty() && crate::policy_changes::four_eyes(s, &org).await {
         return crate::policy_changes::propose(s, principal, &org, "agent", "save", id, json!({ "policy": policy }),
             &format!("save agent {}'s policy", col(&row, "name"))).await;
@@ -244,7 +244,7 @@ pub(crate) async fn drop_policy(s: &dyn StorageBackend, principal: &Principal, i
     let Some(prev) = policy_of(s, id).await else {
         return Err(err(StatusCode::NOT_FOUND, format!("agent {id:?} has no policy")));
     };
-    let org = org_slug(s, &row).await;
+    let org = owner_of_row(s, &row).await.unwrap_or_default();
     if approved.is_none() && !org.is_empty() && crate::policy_changes::four_eyes(s, &org).await {
         return crate::policy_changes::propose(s, principal, &org, "agent", "delete", id, json!({}),
             &format!("remove agent {}'s policy", col(&row, "name"))).await;
@@ -367,18 +367,23 @@ pub(crate) async fn owner_key(s: &dyn StorageBackend, principal: &Principal, id:
     owner_of_row(s, &row).await.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("agent {id:?} belongs to no org or personal space")))
 }
 
+/// The project decides: an agent's row carries the org its creator signed in
+/// under (often the platform's), not the owner of the project it lives in.
 async fn owner_of_row(s: &dyn StorageBackend, row: &Value) -> Option<String> {
-    let org = org_slug(s, row).await;
-    if !org.is_empty() {
-        return Some(org);
-    }
     let project = query_platform_table(s, "projects", Some(format!("namespace = {}", sql_quote(&project_of(row)))), 1).await
-        .ok()?.into_iter().next()?;
-    match col(&project, "owner_kind").as_str() {
-        "user" => crate::org_policy::handle_of_user(s, &col(&project, "owner_id")).await,
-        "org" => Some(col(&project, "owner")).filter(|o| !o.is_empty()),
-        _ => None,
+        .ok().and_then(|r| r.into_iter().next());
+    if let Some(project) = project {
+        let owner = match col(&project, "owner_kind").as_str() {
+            "user" => crate::org_policy::handle_of_user(s, &col(&project, "owner_id")).await,
+            "org" => Some(col(&project, "owner")).filter(|o| !o.is_empty()),
+            _ => None,
+        };
+        if owner.is_some() {
+            return owner;
+        }
     }
+    // A namespace that predates projects: the org on its row.
+    Some(org_slug(s, row).await).filter(|o| !o.is_empty())
 }
 
 /// `GET /security/orgs/agent:<id>/files`.

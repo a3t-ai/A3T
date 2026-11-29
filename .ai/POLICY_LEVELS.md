@@ -24,7 +24,7 @@ only) becomes an owner file. No compatibility shims (vc-dev only).
 | PL-2 | Server: `agent:<id>` key on files/file/validate/replay (+ enforced/shadow refuse: always on) | done (29 Nov, local; inherited files at `inherited/<ancestor>.yaml`) |
 | PL-3 | Server: changes/settings endpoints answer for personal + agent keys (no 404) | done (29 Nov, local; also retention GET) |
 | PL-4 | Profile rename moves the handle's policy rows | done (29 Nov: registry op `move_policy_owner`, profile flow 1.2.0; rewrites `applies_to.projects`) |
-| PL-5 | UI: PolicyView (Rules/Changes/Settings/Files) extracted from OrgSecurity, props: key, project?, agent? | |
-| PL-6 | UI: org, project, agent, baseline items all open PolicyView; Cedar "New policy" → New rule at the level | |
-| PL-7 | Migrate qa-operator-support/no-flow-deletes to a file; remove raw Cedar authoring from the UI | |
+| PL-5 | UI: PolicyView (Rules/Changes/Settings/Files) extracted from OrgSecurity, props: key, project?, agent? | done (29 Nov, 785a3f1) |
+| PL-6 | UI: org, project, agent, baseline items all open PolicyView; Cedar "New policy" → New rule at the level | done (29 Nov, 785a3f1) |
+| PL-7 | Migrate qa-operator-support/no-flow-deletes to a file; remove raw Cedar authoring from the UI | done (29 Nov: qa-operator/policies/no-flow-deletes.yaml on vc-dev, Cedar resource deleted) |
 | PL-8 | Build, roll flowr to vc-dev, screenshot every level × tab at 844/1440/1920 | |
