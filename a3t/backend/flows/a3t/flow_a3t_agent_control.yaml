@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.6.1'
+  version: '1.6.2'
   title: Agent control
   metadata:
     description: >
@@ -253,7 +253,10 @@ do:
               template_version: (($context._from.version // (if $context._from.kind == "template" then $s.version else $s.template_version end)) // "" | tostring),
               mode: ($context._in.agent_mode // (if $context._from.kind == "agent" then $s.mode else null end) // "persistent"),
               variables: ($base * ($context._in.values // {}) | tojson),
-              resource_bindings: (if $context._from.kind == "agent" then ($s.resource_bindings // "{}") else (($context._in.resource_bindings // {}) | tojson) end),
+              # A template-made agent records its model (the values' llm_resource, else
+              # the platform default), so its Model & tools form shows and keeps it (UAT R1).
+              resource_bindings: (if $context._from.kind == "agent" then ($s.resource_bindings // "{}")
+                else (({llm: ([($context._in.values // {}).llm_resource] | map(select(type == "string" and . != "")) | .[0] // "a3t/llm_a3t_claude_cli_max")} + ($context._in.resource_bindings // {})) | tojson) end),
               namespace: ($context._in.project // (if $context._from.kind == "agent" then $s.namespace else null end) // "default"),
               status: "draft",
               created_by: $context._who,

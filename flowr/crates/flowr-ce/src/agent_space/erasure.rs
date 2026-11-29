@@ -234,8 +234,12 @@ async fn target_of(s: &dyn StorageBackend, b: &Value) -> Result<(Target, bool), 
     if target.is_empty() || target.chars().count() > TARGET_MAX {
         return Err(err(StatusCode::BAD_REQUEST, format!("target: who or what to forget, 1–{TARGET_MAX} characters")));
     }
-    let mentions = b.get("mentions").and_then(|v| v.as_bool()).unwrap_or(false);
-    let t = match col(b, "by").as_str() {
+    // A subject is forgotten wherever it is written unless told otherwise: someone
+    // erasing "ORD-1042" means its conversations too, not only facts about it
+    // (UAT R8). A person: their records, facts about them and their sessions.
+    let by = col(b, "by");
+    let mentions = b.get("mentions").and_then(|v| v.as_bool()).unwrap_or(by == "subject");
+    let t = match by.as_str() {
         "person" | "user" => {
             // An email A3T knows is its user; anything else is taken as the user id.
             let by_email = if target.contains('@') {
@@ -395,9 +399,11 @@ async fn run(s: &dyn StorageBackend, principal: &Principal, scope: Scope, b: &Va
                     if remaining[i] == 0 {
                         continue;
                     }
-                    let r = adb_query(&ep, &forget_aql(t, c, &place.namespace), None).await.map_err(|e| adb_refusal(&e))?;
-                    forgotten[i] += r.pointer("/data/count").and_then(|v| v.as_u64()).unwrap_or(0);
+                    adb_query(&ep, &forget_aql(t, c, &place.namespace), None).await.map_err(|e| adb_refusal(&e))?;
                     remaining[i] = count(&ep, t, c, &place.namespace).await?;
+                    // What a read no longer returns: the same count the preview made,
+                    // before less after (ADB's own FORGET count can differ — UAT R6).
+                    forgotten[i] = found[i].1.saturating_sub(remaining[i]);
                 }
             }
         }

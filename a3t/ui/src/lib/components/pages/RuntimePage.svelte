@@ -372,6 +372,7 @@
                   <div class="card-head"><h3>3 · Worker</h3><span>pool <span class="mono">{rt.runtime.name}</span></span></div>
                   {#if !p}<p class="dim">The pool did not answer.</p>
                   {:else if p.live}<p class="ok">A worker is claiming its runs{p.served_here ? ' (this FlowR)' : ''} · {p.queued} queued.</p>
+                  {:else if rt.runtime.default}<p class="ok">No worker of its own: its runs are served by the console's FlowR (the default pool) · {p.queued} queued. Start a worker for it to run them apart.</p>
                   {:else}<div class="note warn">No worker claims this pool{p.queued ? ` and ${p.queued} run${p.queued === 1 ? ' waits' : 's wait'}` : ''}. {controller === 'reachable' ? 'The controller has not started a pod for it.' : 'On CE, runs placed here are served by FlowR itself.'}</div>{/if}
                 </div>
               {/if}

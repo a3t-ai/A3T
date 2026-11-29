@@ -106,11 +106,24 @@ export async function around(flowRef: string, agentRef = ''): Promise<Around> {
   let d: any = tr.ok ? tr.data : [];
   if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = []; } }
   const all: any[] = Array.isArray(d) ? d : (d?.triggers ?? []);
-  const triggers = all.filter((t) => (t.targets ?? []).some((g: any) => (g.type === 'workflow' && `${g.namespace}/${g.name}` === flowRef) || (agent && (g.type === 'agent' || g.type === 'a3t_agent') && g.agent_id === agent)));
+  // An agent's canvas: only what feeds THIS agent — a trigger aimed at it, or one
+  // on its turn flow whose path is its own (/agent/<id>/…). Agents share their
+  // turn flow, so the flow alone named every agent's triggers (a fork's showed
+  // on its original — UAT R4). A flow's canvas: triggers of the flow.
+  const forAgent = (t: any, g: any) => ((g.type === 'agent' || g.type === 'a3t_agent') && g.agent_id === agent)
+    || (g.type === 'workflow' && `${g.namespace}/${g.name}` === flowRef && String(t.config?.path ?? '').includes(`/agent/${agent}/`));
+  const triggers = all.filter((t) => (t.targets ?? []).some((g: any) => agent ? forAgent(t, g) : (g.type === 'workflow' && `${g.namespace}/${g.name}` === flowRef)));
   const text = typeof fl.data === 'string' ? fl.data : JSON.stringify(fl.data ?? '');
   // A missing flow is a tool error (isError → ok: false). Matching words in the
   // flow's text took a flow that merely mentions "no such" for a missing one.
-  const flowExists = fl.ok;
+  // A platform flow (a3t, system) is often not readable by the caller: then the
+  // list everyone may read says whether it exists (UAT R3).
+  let flowExists: boolean | null = fl.ok;
+  if (!fl.ok && (ns === 'a3t' || ns === 'system')) {
+    const pc = await mcpCall('list_platform_choices', {});
+    const flows: any[] = pc.ok ? (typeof pc.data === 'string' ? (() => { try { return JSON.parse(pc.data).flows ?? []; } catch { return []; } })() : pc.data?.flows ?? []) : [];
+    flowExists = pc.ok ? flows.some((f: any) => f.ref === flowRef) : null;
+  }
   const calls = flowExists ? [...new Set([...text.matchAll(/call:\s*["']?([\w:.\-]+)/g)].map((m) => m[1]))] : [];
   let live: any = null;
   if (ops.ok) {

@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_agent
-  version: '4.8.1'
+  version: '4.8.2'
   title: Chat agent
   metadata:
     description: >
@@ -66,7 +66,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: a3t/tmpl_a3t_agent
-                      version: 4.8.1
+                      version: 4.8.2
                       run_id: '${ (($workflow // {}).id // "") | tostring }'
                       principal: '${ (($context._principal // {}).user // "") | tostring }'
                       step: load_agent
@@ -125,7 +125,8 @@ do:
           ${ if $context._row != null and ($context._vars.enabled_tools | type) == "array"
              then ($context._vars.enabled_tools + (if (($context._in.ui_context // {}) | (.text // .draft_text)) != null then ["propose_edit"] else [] end))
              else null end }
-        _own_llm: '${ if $context._row != null then ($context._rb.llm // $context._vars.llm_resource // "a3t/llm_a3t_claude_cli_max") else null end }'
+        # An empty name is no name (a form once saved llm: "" — UAT R1).
+        _own_llm: '${ if $context._row != null then ([$context._rb.llm, $context._vars.llm_resource] | map(select(type == "string" and . != "")) | .[0] // "a3t/llm_a3t_claude_cli_max") else null end }'
       export:
         as: '${ $context + . }'
 

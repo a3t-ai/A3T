@@ -76,8 +76,8 @@
     <div class="card-head"><h3>Forget a person or a subject</h3><span>in {where}</span><span class="grow"></span>
       <button class="link" onclick={() => (open = false)}>Close</button></div>
     <div class="chips" role="radiogroup" aria-label="Forget by">
-      <button class:on={by === 'person'} role="radio" aria-checked={by === 'person'} onclick={() => { by = 'person'; reset(); }}>A person</button>
-      <button class:on={by === 'subject'} role="radio" aria-checked={by === 'subject'} onclick={() => { by = 'subject'; reset(); }}>A subject</button>
+      <button class:on={by === 'person'} role="radio" aria-checked={by === 'person'} onclick={() => { by = 'person'; mentions = false; reset(); }}>A person</button>
+      <button class:on={by === 'subject'} role="radio" aria-checked={by === 'subject'} onclick={() => { by = 'subject'; mentions = true; reset(); }}>A subject</button>
     </div>
     <div class="fields">
       <label>{by === 'person' ? 'Their user id or email' : 'The subject (an entity key such as person:dana, or a value such as ORD-1042)'}

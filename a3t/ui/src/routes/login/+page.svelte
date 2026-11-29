@@ -260,8 +260,9 @@
       <div class="sso-or"><span>or with email</span></div>
       <form onsubmit={handleSubmit}>
         <div class="field">
-          <label for="email">Email</label>
-          <input id="email" type="email" bind:value={email} placeholder="you@company.com" required autocomplete="email" />
+          <label for="email">Email or username</label>
+          <!-- Either signs in (the realm takes both); a plain username such as admin is not an email (UAT R10). -->
+          <input id="email" type="text" bind:value={email} placeholder="you@company.com" required autocomplete="username" spellcheck="false" autocapitalize="off" />
         </div>
         <div class="field">
           <div class="label-row">

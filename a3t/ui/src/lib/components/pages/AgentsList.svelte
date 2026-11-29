@@ -552,7 +552,7 @@
     const tpl = agentTemplate?.spec_yaml ? templateConfig(agentTemplate.spec_yaml) : {};
     const rb = parseJson(agent.resource_bindings) || {};
     const vars = parseJson(agent.variables) || {};
-    let llm = rb.llm ?? tpl.llm_resource ?? '';
+    let llm = rb.llm || vars.llm_resource || tpl.llm_resource || 'a3t/llm_a3t_claude_cli_max';
     if (llm && !String(llm).includes('/')) llm = `a3t/${llm}`;
     const mcpRaw = vars.mcp_servers ?? tpl.mcp_servers ?? [];
     const mcp = (Array.isArray(mcpRaw) ? mcpRaw : String(mcpRaw).split(',').map(s => s.trim()).filter(Boolean))
@@ -627,7 +627,8 @@
     if (!agent) return;
     savingBind = true; saveBindMsg = '';
     const rb = parseJson(agent.resource_bindings) || {};
-    rb.llm = bindings.llm;
+    // Never save an empty model: that leaves the agent with none (UAT R1).
+    if (bindings.llm) rb.llm = bindings.llm;
     const vars = parseJson(agent.variables) || {};
     vars.system_prompt = bindings.system_prompt;
     vars.max_iterations = Number(bindings.max_iterations);

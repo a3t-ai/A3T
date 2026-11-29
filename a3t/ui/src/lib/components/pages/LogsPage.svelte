@@ -91,7 +91,7 @@
   let who = $state('');
   let dec = $state('');
   const filtered = $derived(recs.filter((r) =>
-    (!dec || r.decision === dec) && (!who || r.principal_id === who || r.on_behalf_of === who || r.impersonated_by === who) &&
+    (!dec || r.decision === dec) && (!who || r.principal_id === who || r.agent === who || r.on_behalf_of === who || r.impersonated_by === who) &&
     (meaning || !q.trim() || `${r.principal_id} ${r.on_behalf_of ?? ''} ${delegationChain(r).join(' ')} ${r.impersonated_by ?? ''} ${r.action} ${r.resource_type} ${r.resource_id} ${r.reason ?? ''} ${(r.policy_ids ?? []).join(' ')} ${r.project ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()))));
   let open = $state<Rec | null>(null);
 
@@ -105,7 +105,9 @@
   const denials = $derived(recs.filter((r) => r.decision === 'deny'));
   const topDenied = $derived(top((r) => `${r.action} · ${r.resource_id}`, denials));
   // Keyed by ids (a filter picks by id), shown by name.
-  const topWho = $derived(top((r) => `${r.principal_id}\u0000${r.on_behalf_of ?? ''}`, recs));
+  // An agent once per agent, not once per conversation (its principal id carries
+  // the session — UAT R9).
+  const topWho = $derived(top((r) => `${r.agent || r.principal_id}\u0000${r.on_behalf_of ?? ''}`, recs));
   const whoLabel = (k: string) => { const [p, o] = k.split('\u0000'); return o ? `${personName(p)} for ${personName(o)}` : personName(p); };
   const span = $derived(recs.length ? `${new Date(recs[recs.length - 1].ts_ms).toLocaleString()} – ${new Date(recs[0].ts_ms).toLocaleTimeString()}` : '');
 
