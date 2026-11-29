@@ -64,8 +64,8 @@ async fn an_orgs_policy_files_are_kept_versioned_and_switched() {
     let dir = tempfile::tempdir().unwrap();
     let storage = flowr_ce::init_storage(dir.path().to_str().unwrap()).await.unwrap();
     let db_path = dir.path().join("platform.lance");
-    storage.resources().create(Resource::new("a3t-platform-db", "lancedb", json!({ "db_path": db_path.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
-    let db = flowr_ce::platform_db::open_platform_db(storage.as_ref(), Some("a3t/a3t-platform-db"), "").await;
+    storage.resources().create(Resource::new("db_a3t_platform", "lancedb", json!({ "db_path": db_path.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
+    let db = flowr_ce::platform_db::open_platform_db(storage.as_ref(), Some("a3t/db_a3t_platform"), "").await;
     let table = |t: &'static str, cols: &[&str]| {
         let schema: serde_json::Map<String, Value> = cols.iter().map(|c| (c.to_string(), json!("string"))).collect();
         let db = db.clone();

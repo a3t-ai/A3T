@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { chatContext } from '$lib/stores/activeItem.svelte.ts';
   import { execFlow, webhookChat, mcpCall, streamChat, fetchAgentHistory } from '$lib/services/api';
   import { onMount } from 'svelte';
   import { renderMarkdown } from '$lib/utils/markdown';
@@ -100,7 +101,7 @@
       });
       // Default the selection to the system-default agent (else the stored one, else first).
       if (!selectedAgent || !agents.some(a => a.id === selectedAgent)) {
-        const def = agents.find(a => a.system_default) ?? agents.find(a => a.id === 'agt-default') ?? agents[0];
+        const def = agents.find(a => a.system_default) ?? agents.find(a => a.id === 'agent_a3t_assistant') ?? agents[0];
         if (def) selectedAgent = def.id;
       }
     }
@@ -273,6 +274,8 @@
     if (Array.isArray(a?.enabled_tools)) body.enabled_tools = a.enabled_tools;
     // The agent's MCP servers (Configuration tab), so the engine discovers their tools.
     if (a?.mcp_servers?.length) body.mcp_servers = a.mcp_servers;
+    // Where the person is: org, project, recent work, what is open.
+    body.ui_context = chatContext();
     setPending({ sessionId, agent: selectedAgent, seq: 0 });
     attachStream(sessionId);
     const res = await webhookChat(ep, body, { maxPolls: 90, pollInterval: 1000 });

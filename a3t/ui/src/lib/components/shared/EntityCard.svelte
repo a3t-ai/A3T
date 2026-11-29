@@ -23,7 +23,7 @@
     description: string;
     tags: string[];
     meta: string;
-    actionLabel: string;
+    actionLabel?: string;
     onclick: () => void;
     onaction?: () => void;
     ondelete?: () => void;

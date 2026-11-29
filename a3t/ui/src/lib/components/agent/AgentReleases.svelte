@@ -8,7 +8,7 @@
   import { untrack, type Snippet } from 'svelte';
   import { opsApi, agentSpaceApi, type AgentVersion, type MemoryBranch } from '$lib/services/api';
   import { navigateTo } from '$lib/stores/panels.svelte.ts';
-  import { factsOf, forksOf, envOf, ago, type AgentRec, type TemplateRec } from './agentData';
+  import { factsOf, forksOf, envOf, ago, agentName, type AgentRec, type TemplateRec } from './agentData';
   import type { AgentLive } from './agentLive.svelte';
   import AgentTryIt from './AgentTryIt.svelte';
 
@@ -130,7 +130,8 @@
   }
   async function promote(name: string) {
     busy = 'promote'; err = '';
-    const id = `agt-${crypto.randomUUID().slice(0, 8)}`;
+    const id = agentName(agent.namespace ?? 'default', promoteName);   // the id is the name
+    if (!id) { busy = ''; err = 'Use letters or digits.'; return; }
     const r = await agentSpaceApi.promote(agent.id, name, { id, name: promoteName });
     busy = '';
     if (!r.ok) { err = r.error ?? 'Not promoted.'; return; }

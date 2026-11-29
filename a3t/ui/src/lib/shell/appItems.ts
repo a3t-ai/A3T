@@ -7,9 +7,12 @@
 
 import { mcpCall, fetchChatSessions, opsApi, canvasApi } from '$lib/services/api';
 import { RESOURCE_CATEGORIES, categorize } from '$lib/core/resources/categories';
+import { displayName } from '$lib/core/naming';
 import { namespacesFor, inContext, getProject, canvasKind, projectOf, itemProject, getProjects, getShowPlatform, getProfile, loadProjects, canSee, roleIn, type ListKind } from '$lib/stores/context.svelte.ts';
 
 export type AppItem = {
+  /// Its ID (a3t/NAMING.md), shown in small type under `label` when it differs.
+  ref?: string;
   /// What navigation addresses. For chat this is the *client* conversation id,
   /// which is what `/chat/<id>` uses.
   id: string;
@@ -74,7 +77,8 @@ function rows(data: any, ...keys: string[]): any[] {
 
 const named = (r: any): AppItem => ({
   id: r.name ?? r.id ?? String(r),
-  label: r.name ?? r.id ?? String(r),
+  label: typeof r === 'object' ? displayName(r) : String(r),
+  ref: r.name ?? r.id ?? undefined,
   namespace: r.namespace || undefined,
   // Namespace is the group heading now, so the subtitle carries what differs
   // between siblings: version, then type.
@@ -86,6 +90,13 @@ const named = (r: any): AppItem => ({
 /// failure rather than rendering an empty list that looks like "nothing here".
 /// `document.namespace` from a CNCF workflow's YAML, without a YAML parser: the
 /// first `namespace:` inside the top-level `document:` block.
+/// `document.title` of a definition held as text.
+function specTitle(yaml: unknown): string | undefined {
+  if (typeof yaml !== 'string') return undefined;
+  const doc = yaml.split(/\n(?=\S)/).find((block) => block.startsWith('document:'));
+  return doc?.match(/^\s+title:\s*['"]?(.+?)['"]?\s*$/m)?.[1];
+}
+
 function specNamespace(yaml: unknown): string | undefined {
   if (typeof yaml !== 'string') return undefined;
   const doc = yaml.split(/\n(?=\S)/).find((block) => block.startsWith('document:'));
@@ -213,7 +224,8 @@ async function loadAll(source: string): Promise<AppItem[]> {
         out.push({
           // "~" not "/": the id becomes a single URL path segment.
           id: `${r.namespace ?? ns}~${r.name}`,
-          label: r.name,
+          label: displayName({ name: r.name, title: r.title, namespace: r.namespace ?? ns }),
+          ref: r.name,
           namespace: project,
           sub: [r.version ? `v${r.version}` : '',
                 r.step_count != null ? `${r.step_count} step${r.step_count === 1 ? '' : 's'}` : '']
@@ -243,7 +255,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
         const project = itemProject('resource', r.namespace ?? ns, r);
         if (!inContext(project, 'shared')) continue;
         const c = categorize(r.type ?? '');
-        (byCat[c] ??= []).push({ id: `${c}:${r.namespace ?? ns}/${r.name}`, label: r.name, depth: 1,
+        (byCat[c] ??= []).push({ id: `${c}:${r.namespace ?? ns}/${r.name}`, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace ?? ns }), ref: r.name, depth: 1,
           sub: [project, r.type].filter(Boolean).join(' · ') });
       }
     }
@@ -252,7 +264,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
       for (const f of rows(fl.data, 'workflows', 'flows')) {
         const project = itemProject('flow', f.namespace ?? ns, f);
         if (!inContext(project, 'owned')) continue;
-        (byCat.flows ??= []).push({ id: `flows:${f.namespace ?? ns}/${f.name}`, label: f.name, depth: 1,
+        (byCat.flows ??= []).push({ id: `flows:${f.namespace ?? ns}/${f.name}`, label: displayName({ name: f.name, title: f.title, namespace: f.namespace ?? ns }), ref: f.name, depth: 1,
           sub: [project, f.version ? `v${f.version}` : ''].filter(Boolean).join(' · '), status: f.enabled === false ? 'disabled' : undefined });
       }
     }
@@ -316,7 +328,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
         const project = itemProject('resource', r.namespace ?? ns, r);
         if (!inContext(project, 'shared')) continue;
         const c = r.config ?? {};
-        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: r.name, namespace: project,
+        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace ?? ns }), ref: r.name, namespace: project,
           sub: [t === 'ftp' ? 'FTP' : t === 'gcs' ? 'Google Cloud' : t === 'azure' ? 'Azure' : t === 'minio' ? 'MinIO' : 'S3',
                 `${c.bucket ?? c.container ?? c.host ?? ''}${c.prefix ? '/' + c.prefix : ''}`].filter(Boolean).join(' · ') });
       }
@@ -335,7 +347,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
         if (!isKg({ type: r.type, name: r.name, config: r.config })) continue;
         const project = itemProject('resource', r.namespace ?? ns, r);
         if (!inContext(project, 'shared')) continue;
-        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: r.name, namespace: project, sub: r.config?.source_space ? `from ${r.config.source_space}` : 'knowledge graph' });
+        out.push({ id: `${r.namespace ?? ns}~${r.name}`, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace ?? ns }), ref: r.name, namespace: project, sub: r.config?.source_space ? `from ${r.config.source_space}` : 'knowledge graph' });
       }
     }
     return out;
@@ -359,9 +371,22 @@ async function loadAll(source: string): Promise<AppItem[]> {
     // Template rows have no namespace column — it lives in the definition
     // (`document.namespace` in spec_yaml). Read it from there so templates group
     // like everything else, and show where the template came from.
-    return rows(res.data, 'templates').map((r: any) => ({
+    // A template's display name is its flow's document.title: read it from the
+    // active release (the registry rows may hold an older spec).
+    const list = rows(res.data, 'templates');
+    // Where a template's flow lives: its row, its definition, or the reference
+    // the row holds instead (`a3t/tmpl_a3t_agent`).
+    const nsOf = (r: any): string | undefined => r.namespace || specNamespace(r.spec_yaml)
+      || (typeof r.spec_yaml === 'string' && /^[\w.-]+\/[\w.-]+$/.test(r.spec_yaml.trim()) ? r.spec_yaml.trim().split('/')[0] : undefined);
+    const titles = new Map<string, string>();
+    for (const ns of new Set(list.map(nsOf).filter(Boolean))) {
+      const f = await mcpCall('list_flows', { namespace: ns });
+      if (f.ok) for (const w of rows(f.data, 'workflows', 'flows')) if (w.title) titles.set(`${ns}/${w.name}`, w.title);
+    }
+    return list.map((r: any) => ({
       ...named(r),
-      namespace: projectOf(r.namespace || specNamespace(r.spec_yaml), r.created_by),
+      label: displayName({ name: r.name, title: titles.get(`${nsOf(r)}/${r.name}`) ?? specTitle(r.spec_yaml), namespace: nsOf(r) }),
+      namespace: projectOf(nsOf(r), r.created_by),
       sub: [(r.spec_version || r.version) ? `v${r.spec_version || r.version}` : '', r.source === 'system' ? 'built-in' : r.source === 'my' ? 'yours' : r.source ?? '']
         .filter(Boolean).join(' · '),
     }));
@@ -404,13 +429,13 @@ async function loadAll(source: string): Promise<AppItem[]> {
     // security admins see only their own orgs (the server scopes what it answers).
     const { isInfosec, opensSecurity } = await import('$lib/stores/auth');
     await loadProjects();
-    if (!opensSecurity()) throw new Error("Security is for SuperAdmin, SecurityAdmin and an org's admins and security admins.");
+    if (!opensSecurity()) throw new Error("Security shows the policies of your own projects, and of the orgs whose admin or security admin you are.");
     const infosec = isInfosec();
     const { securityPolicies, orgsApi } = await import('$lib/services/api');
     const out: AppItem[] = [];
     if (infosec) out.push({ id: 'identity', label: 'Identity', sub: 'sign-in realm, every user and their platform roles', namespace: PLATFORM_GROUP });
     const [r, o] = await Promise.all([securityPolicies.list(), orgsApi.list()]);
-    if (r.status === 403) throw new Error("Security is for SuperAdmin, SecurityAdmin and an org's admins and security admins.");
+    if (r.status === 403) throw new Error("Security shows the policies of your own projects, and of the orgs whose admin or security admin you are.");
     const orgs = (o.ok ? o.data?.orgs ?? [] : []).filter((x: any) => x.can_audit);
     const viewing = getProject() ? ownerOfNamespace(getProject()) : '';
     for (const org of orgs as any[]) ORG_HANDLES.add(org.handle);
@@ -422,9 +447,40 @@ async function loadAll(source: string): Promise<AppItem[]> {
       out.push({ id: `orgfiles:${org.handle}`, label: 'Policies', namespace: org.handle, sub: 'its rules: who may do what, where and when' });
       out.push({ id: `agents:${org.id}`, label: 'Agents', namespace: org.handle, sub: 'every agent: owner, reach, keys, risk' });
     }
-    for (const p of (r.ok ? r.data?.policies ?? [] : []) as any[]) {
-      if (!inContext(p.namespace, 'shared')) continue;
-      out.push({ id: `policy:${p.namespace}/${p.name}`, label: p.name, namespace: p.namespace, sub: p.description || 'Cedar policy' });
+    // Each project's rules: its owner's (org or personal space), filtered to it.
+    // Projects whose security you look after: InfoSec all, an org's admins and
+    // security admins the org's, owners their personal ones.
+    const { ownSpaces: own0 } = await import('$lib/stores/auth');
+    const { get: get0 } = await import('svelte/store');
+    const mine = get0(own0);
+    const orgHandles = new Set((orgs as any[]).filter((o) => o.my_role === 'admin' || o.my_role === 'securityadmin').map((o) => o.handle));
+    for (const p of getProjects()) {
+      const info = p.info;
+      if (!info || p.platform || !inContext(p.name, 'owned')) continue;
+      const looks = infosec || mine.includes(p.name) || (info.owner_kind === 'org' && orgHandles.has(info.owner));
+      if (!looks) continue;
+      out.push({ id: `projrules:${p.name}`, label: 'Rules', namespace: p.name,
+        sub: info.owner_kind === 'org' ? `who may do what here · from org ${info.owner}'s rules` : 'who may do what here · your personal space' });
+    }
+    // The rules of the agents in your own projects: their own, and what they inherit.
+    const { ownSpaces } = await import('$lib/stores/auth');
+    const { get } = await import('svelte/store');
+    // The project picked in the top bar (for whoever may see it: the server
+    // answers only agents they can read), else the projects you own.
+    // InfoSec (SuperAdmin, SecurityAdmin) sees every project's.
+    const scope: string[] | null = getProject() ? [getProject()] : infosec ? null : get(ownSpaces);
+    if (scope === null || scope.length) {
+      const { agentSpaceApi } = await import('$lib/services/api');
+      const la = await mcpCall('list_agents', {});
+      const here = (la.ok ? rows(la.data, 'agents') : []).filter((a: any) => scope === null || scope.includes(a.namespace));
+      const secs = await Promise.all(here.map(async (a: any) => [a, await agentSpaceApi.security(a.id)] as const));
+      for (const [a, r] of secs) {
+        const p = r.ok ? r.data?.policy : null;
+        if (!p) continue;
+        out.push({ id: `agentpol:${a.id}`, label: `${displayName(a)} — rules`, ref: a.id, namespace: a.namespace,
+          sub: [p.rules.length ? `${p.rules.length} rule${p.rules.length === 1 ? '' : 's'} of its own` : 'no rules of its own',
+                p.inherited?.length ? `inherits from ${p.inherited.map((x: any) => displayName({ name: x.from, namespace: a.namespace })).join(', ')}` : ''].filter(Boolean).join(' · ') });
+      }
     }
     if (infosec) out.push({ id: 'baseline', label: 'baseline', namespace: PLATFORM_GROUP, sub: 'compiled deny-by-default guardrails · read only' });
     if (infosec) out.push({ id: 'agents:all', label: 'All agents', namespace: PLATFORM_GROUP, sub: 'every org\'s agents, by risk' });
@@ -438,7 +494,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
       .filter((r: any) => inContext(r.project, canvasKind(r))).map((r: any) => {
       const c = r.config ?? {};
       return {
-        id: r.name, label: r.name, namespace: r.project,
+        id: r.name, label: displayName({ name: r.name, display_name: r.display_name, namespace: r.namespace }), ref: r.name, namespace: r.project,
         sub: c.flowRef ? `deploys ${c.flowRef}` : (c.shared === false ? 'your copy · unbound' : 'preset'),
         status: c.flowRef ? 'active' : undefined,
       };
@@ -451,7 +507,7 @@ async function loadAll(source: string): Promise<AppItem[]> {
     const res = await mcpCall('list_triggers', {});
     if (!res.ok) throw new Error(res.error ?? 'list_triggers failed');
     return rows(res.data, 'triggers').map((r: any) => ({
-      id: r.id ?? r.name, label: r.name ?? r.id, sub: r.config?.type ?? r.type ?? '',
+      id: r.id ?? r.name, label: displayName({ name: r.name ?? r.id, display_name: r.display_name, namespace: r.namespace }), ref: r.name ?? r.id, sub: r.config?.type ?? r.type ?? '',
       namespace: itemProject('trigger', r.namespace || undefined, r), status: r.status || undefined,
     }));
   }

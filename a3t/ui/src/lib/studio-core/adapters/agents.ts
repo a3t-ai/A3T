@@ -1,4 +1,5 @@
 /// Saving agents and agent templates (their Console pages' flows).
+import { chatTrigger } from '$lib/core/naming';
 import { execFlow, mcpCall, webhookChat } from '$lib/services/api';
 import { fail, ok, type Result } from '../items';
 import { result, safely } from './util';
@@ -39,7 +40,7 @@ export const createAgent = (a: { id: string; name: string; namespace: string; te
     if (!r.ok) return r;
     const [tns, ...tname] = target.includes('/') ? target.split('/') : ['a3t', target];
     const t = result(await mcpCall('create_trigger', {
-      name: `agent-${a.id}-chat`, namespace: a.namespace, config: { type: 'webhook', path: ep_path },
+      id: chatTrigger(a.id), name: chatTrigger(a.id), namespace: a.namespace, config: { type: 'webhook', path: ep_path },
       targets: [{ type: 'workflow', namespace: tns, name: tname.join('/') }], enabled: true,
     }), 'Create its endpoint');
     return t.ok ? ok(undefined) : fail(`Agent created, but its endpoint was not: ${t.error}`);

@@ -146,7 +146,7 @@ do:
 - c: { call: http, with: { endpoint: "${ .url }" } }
 - d: { call: mcp, with: { server: a3t/tools, tool: t } }
 - e: { call: llm, with: { resource: a3t/model } }
-- f: { call: adb, with: { _resource: a3t/agent-memory, query: "RECALL" } }
+- f: { call: adb, with: { _resource: a3t/db_a3t_adb, query: "RECALL" } }
 - g: { run: { workflow: { namespace: t, name: child, version: "1" } } }
 - nested: { for: { each: i, in: "${ .x }" }, do: [ { h: { call: http, with: { endpoint: "https://deep.example.com" } } } ] }
 "#).unwrap();
@@ -154,7 +154,7 @@ do:
         scan(&doc, &mut r);
         let hosts: Vec<&str> = r.hosts.iter().map(String::as_str).collect();
         assert_eq!(hosts, ["${ .url }", "api.example.com", "deep.example.com", "internal:8080"]);
-        assert!(r.mcp.contains("a3t/tools") && r.llm.contains("a3t/model") && r.memory.contains("a3t/agent-memory") && r.subflows.contains("t/child"));
+        assert!(r.mcp.contains("a3t/tools") && r.llm.contains("a3t/model") && r.memory.contains("a3t/db_a3t_adb") && r.subflows.contains("t/child"));
     }
 
     #[test]

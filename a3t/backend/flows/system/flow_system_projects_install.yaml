@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_projects_install
-  version: 1.0.0
+  version: 1.0.1
+  title: Install projects
   metadata:
     description: >
       Tables for profiles, org members and projects in the platform DB (orgs
@@ -50,7 +51,7 @@ do:
         settings: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-profiles:
     call: lancedb
     with:
@@ -63,7 +64,7 @@ do:
         email: string
         name: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-org-members:
     call: lancedb
     with:
@@ -79,7 +80,7 @@ do:
         role: string
         added_by: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-projects:
     call: lancedb
     with:
@@ -101,7 +102,7 @@ do:
         created_by: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 # ── The platform orgs ──
 - load-orgs:
     call: lancedb
@@ -109,7 +110,7 @@ do:
       operation: query
       table: orgs
       limit: 1000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_orgs: .}'
 - org-a3t:
@@ -129,7 +130,7 @@ do:
         slug: a3t
         name: A3T
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     then: org-system
 - org-a3t-insert:
     call: lancedb
@@ -138,7 +139,7 @@ do:
       table: orgs
       records:
       - { id: org-default, name: A3T, slug: a3t, plan: platform, settings: '{}', created_at: '${ now | todate }', updated_at: '${ now | todate }' }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - org-system:
     switch:
     - exists:
@@ -153,7 +154,7 @@ do:
       table: orgs
       records:
       - { id: org-system, name: System, slug: system, plan: platform, settings: '{}', created_at: '${ now | todate }', updated_at: '${ now | todate }' }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - load-members:
     call: lancedb
     with:
@@ -161,7 +162,7 @@ do:
       table: org_members
       filter: user_id = "${ $context._me }"
       limit: 100
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_mine: .}'
 - admin-a3t:
@@ -185,7 +186,7 @@ do:
         role: admin
         added_by: '${ $context._me }'
         created_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - admin-system:
     switch:
     - member:
@@ -207,7 +208,7 @@ do:
         role: admin
         added_by: '${ $context._me }'
         created_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 # ── The platform's test projects ──
 - load-projects:
     call: lancedb
@@ -215,7 +216,7 @@ do:
       operation: query
       table: projects
       limit: 5000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_projects: .}'
 - project-a3t-test:
@@ -245,7 +246,7 @@ do:
         created_by: '${ $context._me }'
         created_at: '${ now | todate }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - project-system-tests:
     switch:
     - exists:
@@ -273,7 +274,7 @@ do:
         created_by: '${ $context._me }'
         created_at: '${ now | todate }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - done:
     set:
       ok: true

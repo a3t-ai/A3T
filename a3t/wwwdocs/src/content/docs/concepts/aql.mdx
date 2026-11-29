@@ -118,7 +118,7 @@ FORGET FROM ALL NAMESPACE "agt-87c819a3-try"
       query: RECALL FROM EPISODIC WHERE host = $host LIMIT 5 RETURN alert, outcome
       variables:
         host: ${ $context.alert.host }
-      _resource: a3t/adb
+      _resource: a3t/db_a3t_adb
     export:
       as: '${ $context + {history: .} }'
 ```

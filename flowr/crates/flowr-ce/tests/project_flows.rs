@@ -27,7 +27,7 @@ impl World {
         let storage = flowr_ce::init_storage(dir.path().to_str().unwrap()).await.unwrap();
         let db = dir.path().join("platform.lance");
         storage.resources().create(
-            Resource::new("a3t-platform-db", "lancedb", json!({ "db_path": db.to_str().unwrap() })).with_namespace("a3t"),
+            Resource::new("db_a3t_platform", "lancedb", json!({ "db_path": db.to_str().unwrap() })).with_namespace("a3t"),
         ).await.unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../a3t/backend/flows");
         for f in FLOWS {

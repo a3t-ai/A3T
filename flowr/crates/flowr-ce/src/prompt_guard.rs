@@ -30,7 +30,7 @@ pub fn destructive(tool: &str) -> bool {
 /// Whether a tool's output comes from outside A3T: a server outside the
 /// platform, or a platform tool that fetches outside content.
 pub fn untrusted(server: Option<&str>, tool: &str) -> bool {
-    let outside = server.is_some_and(|s| !(s.starts_with("a3t/") || s.starts_with("system/") || s == "agent-flows" || s == "a3t"));
+    let outside = server.is_some_and(|s| !(s.starts_with("a3t/") || s.starts_with("system/") || s == "a3t"));
     let t = tool.to_ascii_lowercase();
     outside || INGESTING.iter().any(|v| t == *v || t.starts_with(&format!("{v}_")) || t.ends_with(&format!("_{v}")))
 }
@@ -77,7 +77,7 @@ mod tests {
             assert!(!destructive(t), "{t}");
         }
         assert!(untrusted(Some("acme/github"), "list_issues"));
-        assert!(!untrusted(Some("a3t/agent-flows"), "list_flows"));
-        assert!(untrusted(Some("a3t/agent-flows"), "web_fetch"));
+        assert!(!untrusted(Some("a3t/mcp_a3t_agent_flows"), "list_flows"));
+        assert!(untrusted(Some("a3t/mcp_a3t_agent_flows"), "web_fetch"));
     }
 }

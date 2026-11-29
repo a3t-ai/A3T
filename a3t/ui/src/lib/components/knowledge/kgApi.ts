@@ -1,7 +1,7 @@
 // A knowledge graph database: a LanceDB resource the call:rotate handler keeps
 // entities, relations, triples and their RotatE embeddings in. Every call names
 // the database (`kg`), so the Knowledge app can hold several. A database is a KG
-// when its config says `kind: kg`, or its name does (a3t-kg-db).
+// when its config says `kind: kg`, or its name does (db_a3t_kg).
 import { execFlow } from '$lib/services/api';
 
 export const isKg = (r: { type?: string; name: string; config?: any }) =>

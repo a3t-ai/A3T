@@ -13,6 +13,14 @@
 //  - the config: the item view — its tab on screen and its config text. The
 //    text is compared with the copy taken when the view last loaded or saved
 //    it (`rev`), and only an unsaved difference is sent in full.
+//
+// Around it, with every turn of every chat (`chatContext`): the org and project
+// selected, the things worked on recently (the last items opened, newest first)
+// and the client. FlowR settles the org from the project and remembers the
+// context in ADB with each message (flowr-ce user_context.rs); it is a hint for
+// the agent, never a permission.
+
+import { getMyOrgs, getProject, getProjects } from './context.svelte.ts';
 
 export interface ActiveItemView {
   kind: string;
@@ -42,6 +50,25 @@ interface Published extends ActiveItemView {
 let app = $state<{ type: string; title: string; selectedId: string } | null>(null);
 let item = $state<{ owner: symbol; view: Published } | null>(null);
 
+/// The items opened recently in this browser, newest first. FlowR merges them
+/// with the ones from the person's other sessions and devices.
+type Recent = { kind: string; name: string; app?: string; at: string };
+const RECENT_MAX = 8;
+const RECENT_KEY = 'a3t.recent';
+let recent = $state<Recent[]>(loadRecent());
+function loadRecent(): Recent[] {
+  try { const r = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]'); return Array.isArray(r) ? r.slice(0, RECENT_MAX) : []; } catch { return []; }
+}
+function opened(v: ActiveItemView) {
+  // A new item has no name yet that would mean anything later.
+  if (v.id === '(new)') return;
+  const name = v.namespace ? `${v.namespace}/${v.name}` : v.name;
+  if (recent[0]?.kind === v.kind && recent[0]?.name === name) return;
+  recent = [{ kind: v.kind, name, ...(app?.title ? { app: app.title } : {}), at: new Date().toISOString() },
+    ...recent.filter((r) => !(r.kind === v.kind && r.name === name))].slice(0, RECENT_MAX);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); } catch { /* private window */ }
+}
+
 /// The shell, on every navigation.
 export function setActiveApp(type: string, title: string, selectedId: string) {
   app = type ? { type, title, selectedId } : null;
@@ -65,7 +92,7 @@ export function trackActiveItem(get: () => ActiveItemView | null) {
     }
     // By id where there is one: a new item's name changes as it is typed.
     const key = `${v.kind}:${v.id ?? `${v.namespace ?? ''}/${v.name}`}:${v.rev ?? ''}`;
-    if (key !== baseKey) { baseKey = key; base = v.text ?? ''; }
+    if (key !== baseKey) { baseKey = key; base = v.text ?? ''; opened(v); }
     item = { owner, view: { ...v, dirty: v.dirty ?? (v.text != null && v.text !== base) } };
   });
   $effect(() => () => {
@@ -119,7 +146,30 @@ export function restoreSecrets(next: string, current: string): string {
 /// out the transcript; the server says when it was cut.
 const DRAFT_MAX = 12000;
 
-/// The `ui_context` for a turn from a chat beside an app (the Chat face).
+/// Where the person is, sent with every chat turn whatever is open: the org and
+/// project selected, the recent items and the client.
+function workspace(): Record<string, unknown> {
+  const project = getProject();
+  const info = getProjects().find((p) => p.name === project)?.info;
+  const orgs = getMyOrgs();
+  // The project's org; with no project chosen, their org when they have just one.
+  const org = info?.owner_kind === 'org' ? info.owner : !project && orgs.length === 1 ? orgs[0].handle : undefined;
+  return {
+    client: 'console',
+    ...(org ? { org: { handle: org } } : {}),
+    ...(project ? { project } : {}),
+    recent: recent.map((r) => ({ ...r })),
+  };
+}
+
+/// The `ui_context` for a turn of any chat: where the person is, plus `open`
+/// (what a chat with its own open document says it is) or else the app's
+/// active item.
+export function chatContext(open?: Record<string, unknown>): Record<string, unknown> {
+  return { ...workspace(), ...(open ?? activeUiContext() ?? {}) };
+}
+
+/// The app and active item part of the `ui_context` (see `chatContext`).
 export function activeUiContext(): Record<string, unknown> | undefined {
   const v = item?.view;
   // The app is sent with every turn: it is stored with the turn in the agent's

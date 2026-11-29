@@ -2,13 +2,20 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_profile
-  version: 1.0.0
+  version: 1.2.0
+  title: Profile and handle
   metadata:
     description: >
       The caller's profile handle — the owner part of their personal projects'
       namespaces (<handle>-<project>). Handles share one space with org handles.
-      Input: { action: get } | { action: claim, handle, email, name }.
-      Output: { ok, profile? , error? }. The caller is $context._principal.
+      Every signed-in person gets one at first sign-in (flow_a3t_onboarding)
+      and may change it: rename moves each of their personal projects
+      <old>-<name> to <new>-<name> (flows, resources, triggers through the
+      registry's move_namespace; agents keep their ids and move with the
+      project). rename is a preview unless dry_run is false.
+      Input: { action: get } | { action: claim, handle, email, name }
+      | { action: rename, handle, dry_run? }.
+      Output: { ok, profile?, moves?, error? }. The caller is $context._principal.
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -41,7 +48,7 @@ do:
       table: profiles
       filter: user_id = "${ $context._me }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_mine: .}'
 - route:
@@ -49,6 +56,9 @@ do:
     - claim:
         when: '${ $context._args.action == "claim" }'
         then: claim-check
+    - rename:
+        when: '${ $context._args.action == "rename" }'
+        then: rename-check
     - default:
         then: get
 - get:
@@ -93,7 +103,7 @@ do:
       table: profiles
       filter: handle = "${ $context._args.handle }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_profile: .}'
 - find-org:
@@ -103,7 +113,7 @@ do:
       table: orgs
       filter: slug = "${ $context._args.handle }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_org: .}'
 - free:
@@ -129,10 +139,206 @@ do:
         email: '${ $context._args.email // "" }'
         name: '${ $context._args.name // "" }'
         created_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - claimed:
     set:
       ok: true
       profile:
         handle: '${ $context._args.handle }'
         user_id: '${ $context._me }'
+    then: end
+
+# ── rename: a new handle, and every personal project moves with it ──
+- rename-check:
+    switch:
+    - none:
+        when: '${ ($context._mine | length) == 0 }'
+        then: rename-no-handle
+    - malformed:
+        when: '${ ($context._args.handle // "") | test("^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$") | not }'
+        then: bad-handle
+    - reserved:
+        when: '${ ["a3t", "system", "default", "admin", "api", "p", "www", "platform", "org", "user"] | index($context._args.handle) != null }'
+        then: reserved
+    - same:
+        when: '${ $context._args.handle == $context._mine[0].handle }'
+        then: rename-same
+    - default:
+        then: rename-taken-profile
+- rename-no-handle:
+    set:
+      ok: false
+      error: You have no handle yet; it is given at your first sign-in.
+    then: end
+- rename-same:
+    set:
+      ok: false
+      error: That is already your handle.
+    then: end
+- rename-taken-profile:
+    call: lancedb
+    with:
+      operation: query
+      table: profiles
+      filter: handle = "${ $context._args.handle }"
+      limit: 1
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_taken_profile: .}'
+- rename-taken-org:
+    call: lancedb
+    with:
+      operation: query
+      table: orgs
+      filter: slug = "${ $context._args.handle }"
+      limit: 1
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_taken_org: .}'
+- rename-free:
+    switch:
+    - taken:
+        when: '${ (($context._taken_profile | length) + ($context._taken_org | length)) > 0 }'
+        then: taken
+    - default:
+        then: rename-load
+- rename-load:
+    call: lancedb
+    with:
+      operation: query
+      table: projects
+      limit: 5000
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_projects: .}'
+# <old>-<name> → <new>-<name> for each project the person owns personally.
+- rename-plan:
+    set:
+      _old: '${ $context._mine[0].handle }'
+      _dry: '${ $context._args.dry_run != false }'
+      _moves: >-
+        ${ $context._mine[0].handle as $old | $context._args.handle as $new
+           | [ $context._projects[] | select(.owner_kind == "user" and .owner_id == $context._me and .owner == $old)
+               | { from: .namespace, to: ($new + "-" + (.namespace | ltrimstr($old + "-"))) } ] }
+      _reports: []
+    export:
+      as: "."
+- rename-clash:
+    switch:
+    - exists:
+        when: '${ ($context._moves | map(.to)) as $t | [ $context._projects[] | select(.namespace as $n | $t | index($n) != null) ] | length > 0 }'
+        then: rename-exists
+    - default:
+        then: rename-each
+- rename-exists:
+    set:
+      ok: false
+      error: '${ "A project already uses one of the new names: " + ([ ($context._moves | map(.to))[] as $t | $context._projects[] | select(.namespace == $t) | .namespace ] | join(", ")) + "." }'
+    then: end
+- rename-each:
+    for:
+      each: _m
+      in: '${ $context._moves }'
+      do:
+      - rename-move:
+          call: registry
+          with:
+            operation: move_namespace
+            from: '${ $_m.from }'
+            to: '${ $_m.to }'
+            dry_run: '${ $context._dry }'
+          export:
+            as: '${ $context + {_reports: ($context._reports + [.])} }'
+      - rename-row:
+          if: '${ $context._dry | not }'
+          call: lancedb
+          with:
+            operation: update
+            table: projects
+            filter: namespace = "${ $_m.from }"
+            values:
+              namespace: '${ $_m.to }'
+              owner: '${ $context._args.handle }'
+              updated_at: '${ now | todate }'
+            _resource: a3t/db_a3t_platform
+      - rename-agents:
+          if: '${ $context._dry | not }'
+          try:
+            do:
+            - rename-agents-update:
+                call: lancedb
+                with:
+                  operation: update
+                  table: agent_configs
+                  filter: namespace = "${ $_m.from }"
+                  values:
+                    namespace: '${ $_m.to }'
+                  _resource: a3t/db_a3t_platform
+          catch:
+            do:
+            - rename-agents-none:
+                set:
+                  _no_agents: true
+- rename-route:
+    switch:
+    - preview:
+        when: '${ $context._dry }'
+        then: rename-preview
+    - default:
+        then: rename-policies
+- rename-preview:
+    set:
+      ok: true
+      dry_run: true
+      from: '${ $context._old }'
+      to: '${ $context._args.handle }'
+      moves: '${ $context._reports }'
+    then: end
+# The personal space's rules (policy files) move to the new handle, following its projects.
+- rename-policies:
+    call: registry
+    with:
+      operation: move_policy_owner
+      from: '${ $context._old }'
+      to: '${ $context._args.handle }'
+      moves: '${ $context._moves }'
+      dry_run: false
+    export:
+      as: '${ $context + {_policies: .} }'
+- rename-profile:
+    call: lancedb
+    with:
+      operation: update
+      table: profiles
+      filter: user_id = "${ $context._me }"
+      values:
+        handle: '${ $context._args.handle }'
+      _resource: a3t/db_a3t_platform
+# The onboarding record names the demo project (no table on an install that never onboarded anyone).
+- rename-onboarding:
+    try:
+      do:
+      - rename-onboarding-update:
+          call: lancedb
+          with:
+            operation: update
+            table: onboarding
+            filter: user_id = "${ $context._me }"
+            values:
+              handle: '${ $context._args.handle }'
+              project: '${ $context._args.handle + "-demo" }'
+            _resource: a3t/db_a3t_platform
+    catch:
+      do:
+      - rename-onboarding-none:
+          set:
+            _no_onboarding: true
+- renamed:
+    set:
+      ok: true
+      profile:
+        handle: '${ $context._args.handle }'
+        user_id: '${ $context._me }'
+      from: '${ $context._old }'
+      moves: '${ $context._reports }'
+    then: end

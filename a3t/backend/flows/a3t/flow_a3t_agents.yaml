@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_agents
-  version: 1.1.8
+  version: 1.1.9
+  title: Agents
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -37,7 +38,7 @@ do:
       table: agent_configs
       filter: org_id = "${ .input.org_id }"
       limit: 100
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -52,7 +53,7 @@ do:
       table: agent_configs
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -96,7 +97,7 @@ do:
         created_by: ${ $context._ag_user }
         created_at: ${ $context._ag_ts }
         updated_at: ${ $context._ag_ts }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -115,7 +116,7 @@ do:
         event_type: created
         payload: '${ {by: ($context._ag_user // (($context._principal // {}).user // "")), template: (($context._ag_tpl_id // "") + "@" + ($context._ag_tpl_ver // ""))} | tojson }'
         created_at: ${ $context._ag_ts }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -137,7 +138,7 @@ do:
       table: agent_configs
       filter: id = "${ $context._u.id }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     # export sees the output below: the row rides along in it.
     output:
       as: '${ {input: $context._u, old: ((if type == "array" then . else [] end) | .[0] // {})} }'
@@ -161,7 +162,7 @@ do:
         # update neither blocks an agent nor unblocks it.
         status: '${ ((.old // {}).status // "") as $was | (.input.data.status // $was | if . == "" then "draft" else . end) as $new | if $was == "blocked" then "blocked" elif $new == "blocked" then (if $was == "" then "draft" else $was end) else $new end }'
         updated_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -218,7 +219,7 @@ do:
               event_type: updated
               payload: '${ $context._diff | tojson }'
               created_at: ${ $context._u.timestamp // (now | todateiso8601) }
-            _resource: a3t/a3t-platform-db
+            _resource: a3t/db_a3t_platform
     catch:
       do:
       - update-event-failed:
@@ -262,7 +263,7 @@ do:
       operation: delete
       table: agent_configs
       filter: id = "${ .input.id }" AND org_id = "${ .input.org_id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -293,7 +294,7 @@ do:
       table: agent_events
       filter: agent_config_id = "${ .input.id }"
       limit: 50
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:

@@ -191,7 +191,7 @@
             <div class="card-head"><h3>2 · Where it comes from</h3><span>its store, and the facts it is built from</span></div>
             <ul class="rows">
               <li><span class="lbl">Store</span><span class="val mono">{db.ref} · {db.config.db_path ?? '—'}</span><button class="btn2" onclick={() => navigateToDetail('resources', 'Resources', `database:${db!.ns}/${db!.name}`)}>Open</button></li>
-              <li><span class="lbl">Built from</span><span class="val">{db.config.source_space ? `semantic space ${db.config.source_space} on a3t/adb` : 'not recorded'}</span><button class="btn2" onclick={() => (tab = 'build')}>Build</button></li>
+              <li><span class="lbl">Built from</span><span class="val">{db.config.source_space ? `semantic space ${db.config.source_space} on a3t/db_a3t_adb` : 'not recorded'}</span><button class="btn2" onclick={() => (tab = 'build')}>Build</button></li>
             </ul>
           </div>
           <div class="card">
@@ -255,7 +255,7 @@
           <div class="card">
             <div class="card-head"><h3>1 · From a semantic space</h3><span>its subject → predicate → object facts become triples; then it is trained</span></div>
             <div class="fields">
-              <label class="fld">Semantic space <small>on a3t/adb</small><input class="mono" bind:value={space} list="kg-spaces" /></label>
+              <label class="fld">Semantic space <small>on a3t/db_a3t_adb</small><input class="mono" bind:value={space} list="kg-spaces" /></label>
               <label class="fld">Training epochs<input type="number" min="10" max="5000" bind:value={epochs} /></label>
             </div>
             <datalist id="kg-spaces"><option value="a3t-usage"></option><option value="a3t-docs"></option></datalist>

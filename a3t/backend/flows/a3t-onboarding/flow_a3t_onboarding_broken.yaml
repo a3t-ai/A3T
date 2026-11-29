@@ -1,0 +1,19 @@
+document:
+  dsl: 1.0.3
+  namespace: a3t-onboarding
+  name: flow_a3t_onboarding_broken
+  version: 1.0.1
+  title: "Fix me: order total"
+  metadata:
+    description: >
+      This flow has a bug on purpose. Run it with { "order": { "items": [2, 3] } }:
+      it fails at the step "total". Open the run in Executions, find the error,
+      then fix the step in the Studio (hint: the field is called "items", and the
+      step adds them up with add) and run it again.
+do:
+- total:
+    set:
+      total: '${ .order.lines | add }'
+- done:
+    set:
+      message: '${ "The order comes to " + (.total | tostring) + "." }'

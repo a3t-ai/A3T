@@ -102,7 +102,7 @@ export const CONDS: CondDef[] = [
     params: [{ k: 'tools', label: 'Tools', def: 'delete_*', mono: true }],
     say: (p) => `on tools ${list(p.tools).join(', ')}` },
   { kind: 'models_not_in', group: 'On what', label: 'A model not on a list',
-    params: [{ k: 'models', label: 'Allowed models', def: 'a3t/claude-cli-max', mono: true }],
+    params: [{ k: 'models', label: 'Allowed models', def: 'a3t/llm_a3t_claude_cli_max', mono: true }],
     say: (p) => `with a model other than ${list(p.models).join(', ')}` },
   { kind: 'models_in', group: 'On what', label: 'One of these models',
     params: [{ k: 'models', label: 'Models', def: 'openai/gpt-4o', mono: true }],
@@ -140,11 +140,14 @@ export const approverWords = (a: string) => !a ? 'the person the agent acts for'
   : a.startsWith('group:') ? `someone in group ${a.slice(6)}`
   : a === 'securityadmin' ? 'an org security admin' : a === 'admin' ? 'an org admin' : `an ${a}`;
 
-export function sentence(r: Rule, label: (id: string) => string): string {
+/// `at`: the level the rule is attached to — an agent's own rules read "This
+/// agent may not …"; an owner's whole-scope rules read "anywhere in <owner>".
+export function sentence(r: Rule, label: (id: string) => string, at: { agent?: boolean; owner?: string } = {}): string {
   if (!r.doing.length) return '';
-  const who = whoWords(r);
+  const who0 = whoWords(r);
+  const who = at.agent ? (who0 === 'anyone' ? 'this agent' : `this agent, acting for ${who0},`) : who0;
   const what = join(r.doing.map((d) => label(d).toLowerCase()), 'or');
-  const where = r.projects.length ? ` in ${join(r.projects)}` : ' anywhere in the org';
+  const where = at.agent ? '' : r.projects.length ? ` in ${join(r.projects)}` : ` anywhere in ${at.owner || 'the org'}`;
   const conds = r.conds.map(condSay);
   const unless = r.unless.length ? ` Not for anyone ${join(r.unless.map(condSay), 'or')}.` : '';
   const until = r.until ? ` Until ${r.until}.` : '';

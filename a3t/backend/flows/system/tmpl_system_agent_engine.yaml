@@ -2,7 +2,8 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: tmpl_system_agent_engine
-  version: '2.2.0'
+  version: '2.2.1'
+  title: Agent engine
   metadata:
     description: >
       The core agent. Every A3T agent runs through it: an A3T agent flow declares
@@ -41,7 +42,7 @@ do:
         _cfg: >-
           ${ {
               system_prompt: "You are a helpful assistant.",
-              memory_resource: "a3t/adb",
+              memory_resource: "a3t/db_a3t_adb",
               memory_namespace: "default",
               memory_config: {
                 working: {read: true, write: true},
@@ -100,7 +101,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: system/tmpl_system_agent_engine
-                      version: 2.2.0
+                      version: 2.2.1
                       run_id: '${ $context._run }'
                       principal: '${ $context._who }'
                       step: recall_knowledge
@@ -131,7 +132,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: system/tmpl_system_agent_engine
-                      version: 2.2.0
+                      version: 2.2.1
                       run_id: '${ $context._run }'
                       principal: '${ $context._who }'
                       step: recall_tools
@@ -200,7 +201,7 @@ do:
                     tool_hints: '${ $context._tools | map(.name // .key // "") | join(",") }'
                     degraded: '${ $context._soft | map(.step) | join(",") }'
                     duration_ms: '${ ((now - $context._started) * 1000 | floor) | tostring }'
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
         catch:
           do:
             - log_failed:
@@ -211,7 +212,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: system/tmpl_system_agent_engine
-                      version: 2.2.0
+                      version: 2.2.1
                       run_id: '${ $context._run }'
                       principal: '${ $context._who }'
                       step: log_turn

@@ -35,7 +35,7 @@ Items lists:
 A refusal reads, for example:
 
 ```text
-Refused by policy qa-operator-support/no-flow-deletes: mcp:call on Tool 'delete_flow'.
+Refused by policy qa-operator-support/pol_qa_operator_support_no_flow_deletes: mcp:call on Tool 'delete_flow'.
 ```
 
 ## The baseline
@@ -99,7 +99,7 @@ when { resource has name && resource.name == "delete_flow" };
 | **Resource type** and **Resource** | What it is done to: a Tool, Resource, Llm, Flow or Runtime, by name, e.g. `delete_flow` |
 | **With this policy as written here** | Test the text in the editor before saving it |
 
-**Decide** shows **Allowed** or **Denied**, **Why**, and **Decided by**: every policy that decided it. Nothing runs and nothing is recorded. In the example, `delete_flow` is denied by `qa-operator-support/no-flow-deletes`, and `list_flows` is allowed by `baseline/humans-run-steps`.
+**Decide** shows **Allowed** or **Denied**, **Why**, and **Decided by**: every policy that decided it. Nothing runs and nothing is recorded. In the example, `delete_flow` is denied by `qa-operator-support/pol_qa_operator_support_no_flow_deletes`, and `list_flows` is allowed by `baseline/humans-run-steps`.
 
 An agent's own **Audit › Policies** has the same test, for that agent and its tools.
 

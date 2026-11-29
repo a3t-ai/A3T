@@ -3,6 +3,7 @@
 /// its Agent fields panel. An agent is edited through what its template
 /// exposes: required and optional fields, locked ones read-only, hidden ones not
 /// at all.
+import { agentName } from '$lib/core/naming';
 import * as registry from '../adapters/registry';
 import * as agents from '../adapters/agents';
 import { getTemplate } from '../adapters/config';
@@ -123,7 +124,8 @@ export const agentKind: ItemKind = {
       const t = doc.data?.template;
       if (!t) return fail('Pick its template');
       if (!String(value.name ?? '').trim()) return fail('Name the agent');
-      const id = `agt-${crypto.randomUUID().slice(0, 8)}`;
+      const id = agentName(doc.ref.project, String(value.name));   // the id is the name (a3t/NAMING.md)
+      if (!id) return fail('Use letters or digits in the name');
       const target = value.serving?.target || chatFlowFor(spec);
       const ep_path = value.serving?.ep_path || `/agent/${id}/chat`;
       const fresh = { id, namespace: doc.ref.project, template_id: t.id, template_version: t.version };

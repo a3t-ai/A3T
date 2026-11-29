@@ -43,7 +43,7 @@ use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
 use crate::handlers::call_adb::{flight_action, resolve_adb};
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 use crate::platform_db::open_platform_db;
 
 pub mod environments;
@@ -52,7 +52,7 @@ pub mod security;
 mod merge_requests;
 
 /// The org's ADB (the agents' memory). One for every org until per-org resources exist.
-pub const ORG_ADB: &str = "a3t/agent-memory";
+pub const ORG_ADB: &str = "a3t/db_a3t_adb";
 pub const TABLE: &str = "agent_memory";
 const COLUMNS: [&str; 5] = ["agent_id", "org_id", "namespace", "updated_by", "updated_at"];
 
@@ -115,7 +115,7 @@ pub async fn set_space(storage: &dyn StorageBackend, agent_id: &str, org_id: &st
     if !valid_namespace(namespace) {
         return Err(format!("namespace {namespace:?}: 1–200 characters, no '|' or '~'"));
     }
-    let db = open_platform_db(storage, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(TABLE, Some(&schema), "create_if_not_exists").await?;
     let row = json!({
@@ -171,6 +171,16 @@ async fn agent_row(storage: &dyn StorageBackend, id: &str) -> Result<Value, Resp
 
 fn col(row: &Value, k: &str) -> String {
     row.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string()
+}
+
+/// The ids of the agents in these projects.
+pub async fn agent_ids_in(storage: &dyn StorageBackend, projects: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for ns in projects {
+        let rows = query_platform_table(storage, "agent_configs", Some(format!("namespace = {}", sql_quote(ns))), 10_000).await.unwrap_or_default();
+        out.extend(rows.iter().map(|r| col(r, "id")).filter(|i| !i.is_empty()));
+    }
+    out
 }
 
 fn project_of(row: &Value) -> String {
@@ -397,19 +407,25 @@ async fn list_branches(State(s): St, p: P, Path(id): Path<String>) -> Response {
 async fn create_branch(State(s): St, p: P, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     both(async {
         let principal = who(p);
-        let (_, sp) = agent_space(s.as_ref(), &principal, &id, true).await?;
-        allowed(&principal, flowr_policy::actions::MEMORY_BRANCH, &id).await?;
         let name = b.get("name").and_then(|v| v.as_str()).ok_or_else(|| err(StatusCode::BAD_REQUEST, "name is required"))?;
-        let mut body = json!({ "name": name, "created_by": principal.id() });
-        if let Some(parent) = b.get("parent").and_then(|v| v.as_str()) {
-            body["parent"] = json!(parent);
-        }
-        let r = adb(s.as_ref(), &sp, "branch_create", body).await?;
-        merge_requests::snapshot_branch_flows(s.as_ref(), &id, name).await?;
-        // A branch is a namespace of the agent's space (ADB `<ns>@<name>`), on the
-        // same infra: there's no placement step any more.
+        let r = branch_agent(s.as_ref(), &principal, &id, name, b.get("parent").and_then(|v| v.as_str())).await?;
         Ok((StatusCode::CREATED, Json(r)).into_response())
     }.await)
+}
+
+/// Branch an agent (its memory and its flows): `POST /agents/{id}/branches`, and
+/// flows through `call: registry` `agent_branch`. A branch is a namespace of the
+/// agent's space (ADB `<ns>@<name>`), on the same infra: no placement step.
+pub(crate) async fn branch_agent(s: &dyn StorageBackend, principal: &Principal, id: &str, name: &str, parent: Option<&str>) -> Result<Value, Response> {
+    let (_, sp) = agent_space(s, principal, id, true).await?;
+    allowed(principal, flowr_policy::actions::MEMORY_BRANCH, id).await?;
+    let mut body = json!({ "name": name, "created_by": principal.id() });
+    if let Some(parent) = parent {
+        body["parent"] = json!(parent);
+    }
+    let r = adb(s, &sp, "branch_create", body).await?;
+    merge_requests::snapshot_branch_flows(s, id, name).await?;
+    Ok(r)
 }
 
 async fn drop_branch(State(s): St, p: P, Path((id, name)): Path<(String, String)>) -> Response {
@@ -423,8 +439,15 @@ async fn drop_branch(State(s): St, p: P, Path((id, name)): Path<(String, String)
 /// name, in the same project, and its own space.
 fn new_agent_row(source: &Value, b: &Value, by: &str) -> Result<(String, Value), Response> {
     let spec = b.get("new_agent").unwrap_or(b);
-    let id = spec.get("id").and_then(|v| v.as_str()).map(str::to_string)
-        .unwrap_or_else(|| format!("agt-{}", &uuid::Uuid::now_v7().simple().to_string()[..12]));
+    // Its id is its name, agent_<project>_<function> (a3t/NAMING.md), from the
+    // name asked for (or the source's, with "_copy").
+    let slug = |v: &str| v.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
+        .split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_");
+    let id = spec.get("id").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| {
+        let ns = slug(&project_of(source));
+        let want = slug(spec.get("name").and_then(|v| v.as_str()).unwrap_or(&format!("{}_copy", col(source, "name"))));
+        if want.starts_with(&format!("agent_{ns}_")) { want } else { format!("agent_{ns}_{}", want.trim_start_matches("agent_")) }
+    });
     if id.contains('|') || id.contains('~') || id.contains(':') || id.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, format!("agent id {id:?}: no '|', '~' or ':'")));
     }
@@ -440,7 +463,7 @@ fn new_agent_row(source: &Value, b: &Value, by: &str) -> Result<(String, Value),
 }
 
 async fn write_new_agent(s: &dyn StorageBackend, row: &Value, id: &str, org: &str, ns: &str, by: &str) -> Result<(), Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     db.insert("agent_configs", std::slice::from_ref(row)).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("memory copied into {ns}, but the agent row failed: {e}")))?;
     set_space(s, id, org, ns, by).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("agent {id} created, but its memory space was not recorded: {e}")))
 }
@@ -568,9 +591,19 @@ async fn key_owner(s: &dyn StorageBackend, principal: &Principal, id: &str) -> R
     Ok(row)
 }
 
+/// An agent's keys: the project's writers, and platform InfoSec (SuperAdmin,
+/// SecurityAdmin), who look after every agent's keys and tokens (29 Nov 2026:
+/// SuperAdmin does everything; SecurityAdmin every policy, rule and key change).
+async fn key_keeper(s: &dyn StorageBackend, principal: &Principal, id: &str) -> Result<Value, Response> {
+    if principal.roles().iter().any(|r| r == flowr_policy::roles::SUPER_ADMIN || r == flowr_policy::roles::SECURITY_ADMIN) {
+        return agent_row(s, id).await;
+    }
+    key_owner(s, principal, id).await
+}
+
 async fn list_keys(State(s): St, p: P, Path(id): Path<String>) -> Response {
     both(async {
-        key_owner(s.as_ref(), &who(p), &id).await?;
+        key_keeper(s.as_ref(), &who(p), &id).await?;
         let keys = crate::agent_keys::list(s.as_ref(), &id).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         ok(json!({ "agent_id": id, "keys": keys }))
     }.await)
@@ -580,7 +613,7 @@ async fn list_keys(State(s): St, p: P, Path(id): Path<String>) -> Response {
 async fn create_key(State(s): St, p: P, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
     both(async {
         let principal = who(p);
-        let row = key_owner(s.as_ref(), &principal, &id).await?;
+        let row = key_keeper(s.as_ref(), &principal, &id).await?;
         // ID-5: a key acts as its maker; while acting as someone (Act as) it
         // would act as them, so none is made.
         if let Some(by) = principal.impersonated_by() {
@@ -601,7 +634,7 @@ async fn create_key(State(s): St, p: P, Path(id): Path<String>, body: Option<Jso
 async fn rotate_key(State(s): St, p: P, Path((id, key_id)): Path<(String, String)>, body: Option<Json<Value>>) -> Response {
     both(async {
         let principal = who(p);
-        let row = key_owner(s.as_ref(), &principal, &id).await?;
+        let row = key_keeper(s.as_ref(), &principal, &id).await?;
         if let Some(by) = principal.impersonated_by() {
             return Err(err(StatusCode::FORBIDDEN, format!("no key is made while {by} acts as {}: sign in as yourself", principal.id())));
         }
@@ -639,7 +672,7 @@ async fn kill_agent(State(s): St, p: P, Path(id): Path<String>, body: Option<Jso
             return Err(err(StatusCode::BAD_REQUEST, "reason: say why it is stopped (kept in the decision log)"));
         }
         let prev = col(&row, "status");
-        let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
         if prev != "blocked" {
             let mut v = Map::new();
             v.insert("status".into(), json!("blocked"));
@@ -696,7 +729,7 @@ async fn cancel_agent_runs(s: &dyn StorageBackend, agent: &str, by: &str, reason
 async fn revoke_key(State(s): St, p: P, Path((id, key_id)): Path<(String, String)>) -> Response {
     both(async {
         let principal = who(p);
-        let row = key_owner(s.as_ref(), &principal, &id).await?;
+        let row = key_keeper(s.as_ref(), &principal, &id).await?;
         match crate::agent_keys::revoke(s.as_ref(), &id, &key_id).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))? {
             true => {
                 flowr_policy::audit::event(&principal, "key:revoke", "AgentKey", &format!("{id}/{key_id}"),
@@ -852,7 +885,7 @@ const VERSION_COLUMNS: [&str; 10] = ["agent_id", "version", "template", "flows",
 const DEPLOYMENT_COLUMNS: [&str; 6] = ["agent_id", "environment", "version", "previous", "deployed_by", "deployed_at"];
 
 pub(crate) async fn version_rows(s: &dyn StorageBackend, id: &str) -> Result<Vec<Value>, Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = VERSION_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(VERSIONS, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut rows = query_platform_table(s, VERSIONS, Some(format!("agent_id = {}", sql_quote(id))), 100_000)
@@ -908,7 +941,7 @@ async fn new_version(s: &dyn StorageBackend, row: &Value, sp: &Space, flows: &Va
         "created_by": by,
         "created_at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     db.insert(VERSIONS, std::slice::from_ref(&stored)).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("memory tagged {tag}, but the version row failed: {e}")))?;
     Ok(version_json(&stored))
 }
@@ -987,7 +1020,7 @@ pub async fn record_run(s: &dyn StorageBackend, run_id: &str, sp: &Space, branch
         "memory_namespace": sp.namespace, "memory_branch": branch.unwrap_or(BRANCH_MAIN),
         "memory_point": point.map(|p| p.to_string()).unwrap_or_default(), "at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = RUN_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     let written = async {
         db.create_table(RUNS, Some(&schema), "create_if_not_exists").await?;
@@ -1011,7 +1044,7 @@ pub async fn record_usage(s: &dyn StorageBackend, run_id: &str, sp: &Space, llm:
         "prompt_tokens": tokens.0.to_string(), "completion_tokens": tokens.1.to_string(),
         "duration_ms": (took.as_millis() as u64).to_string(), "at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = USAGE_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     let written = async {
         db.create_table(USAGE, Some(&schema), "create_if_not_exists").await?;
@@ -1038,7 +1071,7 @@ fn roll_up(rows: &[Value]) -> Value {
 }
 
 async fn usage_rows(s: &dyn StorageBackend, filter: String) -> Result<Vec<Value>, Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = USAGE_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(USAGE, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     query_platform_table(s, USAGE, Some(filter), 100_000).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
@@ -1073,7 +1106,7 @@ async fn project_usage(State(s): St, p: P, Path(project): Path<String>) -> Respo
 async fn list_runs(State(s): St, p: P, Path(id): Path<String>) -> Response {
     both(async {
         agent_space(s.as_ref(), &who(p), &id, false).await?;
-        let db = open_platform_db(s.as_ref(), Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = open_platform_db(s.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
         let schema: Map<String, Value> = RUN_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(RUNS, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let rows = query_platform_table(s.as_ref(), RUNS, Some(format!("agent_id = {}", sql_quote(&id))), 1000).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1082,7 +1115,7 @@ async fn list_runs(State(s): St, p: P, Path(id): Path<String>) -> Response {
 }
 
 async fn deployment_rows(s: &dyn StorageBackend, id: &str) -> Result<Vec<Value>, Response> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = DEPLOYMENT_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(DEPLOYMENTS, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     query_platform_table(s, DEPLOYMENTS, Some(format!("agent_id = {}", sql_quote(id))), 1000).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
@@ -1127,7 +1160,7 @@ async fn write_pin(s: &dyn StorageBackend, id: &str, environment: &str, version:
         "agent_id": id, "environment": environment, "version": version, "previous": previous,
         "deployed_by": by, "deployed_at": chrono::Utc::now().to_rfc3339(),
     });
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     db.upsert(DEPLOYMENTS, &["agent_id", "environment"], std::slice::from_ref(&row)).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(row)
 }

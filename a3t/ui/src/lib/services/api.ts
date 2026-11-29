@@ -462,9 +462,22 @@ export const releasesApi = {
   activate: (namespace: string, name: string, version: string) => projectFlow('flow_a3t_releases', { action: 'activate', namespace, name, version }),
 };
 
+/** A new person's first run (`a3t/flow_a3t_onboarding`): `start` gives someone
+ *  who signed up with Google, GitHub or LinkedIn their handle and their demo
+ *  project, and is a no-op for everyone else; it answers their onboarding. */
+export interface Onboarding { user_id: string; handle: string; project: string; step: string; created_at?: string }
+export const onboardingApi = {
+  start: (who: { email?: string; name?: string }) =>
+    projectFlow('flow_a3t_onboarding', { action: 'start', ...who }) as Promise<{ ok: boolean; data?: { onboarding: Onboarding | null; created?: boolean }; error?: string }>,
+};
+
 export const profileApi = {
   get: () => projectFlow('flow_a3t_profile', { action: 'get' }),
   claim: (handle: string, email?: string, name?: string) => projectFlow('flow_a3t_profile', { action: 'claim', handle, email, name }),
+  /** Change your handle: every personal project <old>-<name> moves to <new>-<name>.
+   *  A preview (what would move, and who else refers to it) unless `dry_run` is false. */
+  rename: (handle: string, dry_run = true) => projectFlow('flow_a3t_profile', { action: 'rename', handle, dry_run }) as
+    Promise<{ ok: boolean; data?: { from: string; to?: string; moves: { from: string; to: string; flows: string[]; resources: string[]; triggers: string[]; external_references: string[] }[] }; error?: string }>,
 };
 
 export const orgsApi = {
@@ -900,6 +913,7 @@ const A3T_TOOLS: Record<string, { agent: string; obj: string; wrap: boolean; dfl
   flow_a3t_projects: { agent: 'agent_a3t_projects', obj: 'project', wrap: false, dflt: 'list' },
   flow_a3t_orgs: { agent: 'agent_a3t_projects', obj: 'org', wrap: false, dflt: 'list' },
   flow_a3t_profile: { agent: 'agent_a3t_projects', obj: 'profile', wrap: false, dflt: 'get' },
+  flow_a3t_onboarding: { agent: 'agent_a3t_projects', obj: 'onboarding', wrap: false, dflt: 'get' },
   flow_a3t_users: { agent: 'agent_a3t_projects', obj: 'user', wrap: true },
   flow_a3t_resources: { agent: 'agent_a3t_resources', obj: 'resource', wrap: true },
   flow_a3t_settings: { agent: 'agent_a3t_resources', obj: 'setting', wrap: true },
@@ -945,6 +959,10 @@ export type AgentSecurity = {
   reach: { hosts?: string[]; mcp?: string[]; llm?: string[]; memory?: string[]; subflows?: string[] } | null;
   bound_to: { model: any; mcp_servers: any; enabled_tools: any };
   policy: { set: boolean; rules: string[]; source: string | null; updated_by: string | null; can_edit: boolean;
+    /** Its rules as the Cedar the engine enforces for this agent. */
+    cedar?: string | null;
+    /** The policies of the agents it inherits from (applied to it too). */
+    inherited?: { from: string; rules: string[]; source: string; cedar: string | null }[];
     history: { version: string; action: string; by: string; at: string }[] };
   note: string;
 };

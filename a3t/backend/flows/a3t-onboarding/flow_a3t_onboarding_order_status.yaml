@@ -1,0 +1,50 @@
+document:
+  dsl: 1.0.3
+  namespace: a3t-onboarding
+  name: flow_a3t_onboarding_order_status
+  version: 1.0.0
+  title: Order status
+  metadata:
+    description: >
+      A procedure of the procedures agent: finds the order number in the message
+      and answers its status from the shop's orders (1042, 1043, 1044). With no
+      order number, or one the shop doesn't know, it fails on purpose, and the
+      agent's LLM takes the turn (the exception path).
+do:
+- find:
+    set:
+      _n: '${ (.message // "") | [match("[0-9]{4,}"; "g").string] | .[0] // null }'
+      _orders:
+        "1042": { item: "Stride running shoes", status: "shipped on 2 December with ParcelGo", eta: "arrives in about 3 days" }
+        "1043": { item: "Trail socks (3 pairs)", status: "being packed", eta: "ships tomorrow" }
+        "1044": { item: "Stride rain jacket", status: "delivered on 27 November", eta: "signed for at the front door" }
+    export:
+      as: '${ $context + . }'
+- check:
+    switch:
+    - none:
+        when: '${ $context._n == null }'
+        then: no-number
+    - unknown:
+        when: '${ ($context._orders[$context._n] // null) == null }'
+        then: unknown
+    - default:
+        then: answer
+- no-number:
+    raise:
+      error:
+        type: https://a3t.io/errors/input
+        status: 400
+        title: No order number
+        detail: The message has no order number, so the procedure can't look it up.
+- unknown:
+    raise:
+      error:
+        type: https://a3t.io/errors/input
+        status: 404
+        title: Unknown order
+        detail: '${ "The shop has no order " + $context._n + "." }'
+- answer:
+    set:
+      answer: '${ ($context._orders[$context._n]) as $o | "Order " + $context._n + " (" + $o.item + ") is " + $o.status + "; " + $o.eta + ". (Answered by the order-status procedure, no LLM.)" }'
+    then: end

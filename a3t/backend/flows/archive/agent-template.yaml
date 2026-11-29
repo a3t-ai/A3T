@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: agent-template
-  version: '2.0.2'
+  version: '2.0.3'
 
 metadata:
   a3t:
@@ -290,7 +290,7 @@ do:
                             with:
                               tool: "${ $_tool_call.name }"
                               arguments: "${ $_tool_call.input }"
-                              _resource: "${ $context._mcp_servers[0] // \"agent-flows\" }"
+                              _resource: "${ $context._mcp_servers[0] // \"a3t/mcp_a3t_agent_flows\" }"
                             export:
                               as: "{_tool_result: .}"
 

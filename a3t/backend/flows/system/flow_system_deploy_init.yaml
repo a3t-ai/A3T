@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_deploy_init
-  version: 1.0.0
+  version: 1.0.1
+  title: "Deploy: first run"
 metadata:
   a3t:
     extends: system/flow_system_base@1.0.0
@@ -44,7 +45,7 @@ do:
         params:
           name: create_resource
           arguments:
-            name: a3t-platform-db
+            name: db_a3t_platform
             namespace: a3t
             type_ref: lancedb
             config:

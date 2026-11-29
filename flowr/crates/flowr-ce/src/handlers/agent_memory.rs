@@ -136,6 +136,9 @@ pub struct AgentMemory {
     /// turn's `ui_context`: stored with each turn, and same-item turns recall first.
     app: Option<String>,
     item: Option<String>,
+    /// The org (settled from the project, user_context.rs) and project the user was in.
+    org: Option<String>,
+    project: Option<String>,
     /// AC-20: the newest memory point of an answer this turn (DB-7): what it read.
     point: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
 }
@@ -257,7 +260,7 @@ impl AgentMemory {
             Some(b) => aql_str(&format!("{namespace}@{b}")),
             None => aql_str(namespace),
         };
-        Ok(Self { ep, namespace_clause, session_id: session_id.to_string(), owner: owner.to_string(), app: None, item: None, point: Default::default() })
+        Ok(Self { ep, namespace_clause, session_id: session_id.to_string(), owner: owner.to_string(), app: None, item: None, org: None, project: None, point: Default::default() })
     }
 
     /// Where the user is, from the turn's `ui_context` (`app`; `kind` and `name`).
@@ -269,6 +272,8 @@ impl AgentMemory {
             (None, Some(n)) => Some(n),
             _ => None,
         };
+        self.org = ui.and_then(|u| u.get("org")).and_then(|o| o.get("handle")).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+        self.project = s("project");
         self
     }
 
@@ -529,6 +534,12 @@ impl AgentMemory {
         if let Some(i) = &self.item {
             whose.push_str(&format!(", item = {}", aql_str(i)));
         }
+        if let Some(o) = &self.org {
+            whose.push_str(&format!(", org = {}", aql_str(o)));
+        }
+        if let Some(p) = &self.project {
+            whose.push_str(&format!(", project = {}", aql_str(p)));
+        }
         let mut writes = Vec::new();
         if tiers.working_write() && !user.is_empty() {
             writes.push(format!(
@@ -647,6 +658,18 @@ impl Recalled {
         keys
     }
 
+    /// The flow a procedure that matches the message well enough runs
+    /// (`flow: <namespace>/<name>` in its record), if it names one: the agent runs
+    /// it instead of answering from the procedure's steps or the LLM.
+    pub fn procedure_flow(&self) -> Option<(String, String)> {
+        let (score, p) = self.procedure.as_ref()?;
+        if *score < PROCEDURE_ANSWERS {
+            return None;
+        }
+        let (ns, name) = p.pointer("/data/flow")?.as_str()?.trim().split_once('/')?;
+        (!ns.is_empty() && !name.is_empty()).then(|| (ns.to_string(), name.to_string()))
+    }
+
     /// The answer of a procedure that matches the message well enough (F4).
     pub fn procedure_answer(&self) -> Option<String> {
         let (score, p) = self.procedure.as_ref()?;
@@ -703,7 +726,7 @@ impl Recalled {
             if get("content").chars().count() > EARLIER_CHARS {
                 said.push('…');
             }
-            let place = [get("app"), get("item")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            let place = [get("project"), get("app"), get("item")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
             let when = when_of(&created_at(r));
             let who = if get("role") == "assistant" { "you" } else { "they" };
             let line = format!("- [{when}{}] {who}: {}\n", if place.is_empty() { String::new() } else { format!(", {place}") }, said.replace('\n', " "));
@@ -784,6 +807,8 @@ mod tests {
             owner: "u1".into(),
             app: None,
             item: None,
+            org: None,
+            project: None,
             point: Default::default(),
         };
         let turn = |owner: Option<&str>, sid: &str| {
@@ -801,10 +826,11 @@ mod tests {
     fn where_the_user_is_comes_from_ui_context() {
         let m = AgentMemory {
             ep: AdbEndpoint { http: String::new(), flight: String::new() }, namespace_clause: aql_str("ns"), session_id: "s".into(), owner: "u".into(),
-            app: None, item: None, point: Default::default(),
+            app: None, item: None, org: None, project: None, point: Default::default(),
         }
-        .at(Some(&json!({ "app": "Studio", "kind": "flow", "name": "acme-p1/hello" })));
+        .at(Some(&json!({ "app": "Studio", "kind": "flow", "name": "acme-p1/hello", "org": { "handle": "acme" }, "project": "acme-p1" })));
         assert_eq!((m.app.as_deref(), m.item.as_deref()), (Some("Studio"), Some("flow acme-p1/hello")));
+        assert_eq!((m.org.as_deref(), m.project.as_deref()), (Some("acme"), Some("acme-p1")));
     }
 
     #[test]
@@ -826,6 +852,17 @@ mod tests {
         assert!(s.contains("you: Its second step raises on purpose."), "{s}");
         let only = Recalled { earlier: r.earlier.clone(), ..Default::default() };
         assert!(only.prompt_section().unwrap().starts_with("\n\n## Your earlier conversations"));
+    }
+
+    #[test]
+    fn a_matching_procedure_names_the_flow_it_runs() {
+        let p = json!({ "data": { "pattern": "where is my order", "flow": "ann-demo/flow_ann_demo_order_status" } });
+        let hit = Recalled { procedure: Some((0.8, p.clone())), ..Default::default() };
+        assert_eq!(hit.procedure_flow(), Some(("ann-demo".into(), "flow_ann_demo_order_status".into())));
+        let weak = Recalled { procedure: Some((0.3, p)), ..Default::default() };
+        assert_eq!(weak.procedure_flow(), None, "a weak match runs nothing");
+        let plain = Recalled { procedure: Some((0.9, json!({ "data": { "pattern": "x", "steps": ["a"] } }))), ..Default::default() };
+        assert_eq!(plain.procedure_flow(), None, "a procedure without a flow answers with its steps");
     }
 
     #[test]

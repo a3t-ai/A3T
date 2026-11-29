@@ -196,6 +196,7 @@ impl WorkflowStore for LanceWorkflowStore {
             if let Ok(record) = serde_json::from_str::<WorkflowRecord>(&row.4) {
                 summaries.push(WorkflowSummary {
                     step_count: record.parse().map(|wf| wf.tasks.len()).unwrap_or(0),
+                    title: record.parse().ok().and_then(|wf| wf.document.title).filter(|t| !t.trim().is_empty()),
                     namespace: record.metadata.namespace.clone(),
                     name: record.metadata.name.clone(),
                     version: record.metadata.version.clone(),

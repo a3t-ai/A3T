@@ -1,0 +1,43 @@
+document:
+  dsl: 1.0.3
+  namespace: a3t-onboarding
+  name: flow_a3t_onboarding_ticket
+  version: 1.0.1
+  title: Sort a support ticket
+  metadata:
+    description: >
+      Sorts a support ticket: reads its text and decides a category and a
+      priority, taking a different path for urgent tickets. Try it with
+      { "text": "I was charged twice, please refund" } and with
+      { "text": "The site is down for everyone" }. The webhook trigger in this
+      project calls it.
+do:
+- read:
+    set:
+      _text: '${ ((.text // .body.text // "") | ascii_downcase) }'
+    export:
+      as: "."
+- sort:
+    set:
+      category: '${ $context._text | if test("refund|charge|invoice|bill") then "billing" elif test("down|error|crash|broken") then "outage" elif test("password|login|sign in") then "account" else "general" end }'
+    export:
+      as: '${ $context + {_category: .category} }'
+- route:
+    switch:
+    - urgent:
+        when: '${ $context._category == "outage" }'
+        then: urgent
+    - default:
+        then: normal
+- urgent:
+    set:
+      category: '${ $context._category }'
+      priority: high
+      next: Page the on-call engineer now.
+    then: end
+- normal:
+    set:
+      category: '${ $context._category }'
+      priority: normal
+      next: Answer within one working day.
+    then: end

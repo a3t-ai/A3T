@@ -328,6 +328,7 @@ impl WorkflowStore for SharedWorkflows {
         let rows: Vec<Value> = by_name.values().filter_map(|v| active_row(v).cloned()).collect();
         Ok(rows.iter().filter_map(|r| parse_workflow(r).ok()).map(|record| WorkflowSummary {
             step_count: record.parse().map(|wf| wf.tasks.len()).unwrap_or(0),
+                    title: record.parse().ok().and_then(|wf| wf.document.title).filter(|t| !t.trim().is_empty()),
             namespace: record.metadata.namespace.clone(),
             name: record.metadata.name.clone(),
             version: record.metadata.version.clone(),

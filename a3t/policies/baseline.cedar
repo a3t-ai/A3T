@@ -148,7 +148,7 @@ permit(
 // SecurityAdmin or SuperAdmin role — an app builder cannot rewrite the policy
 // that governs them. `forbid` overrides the `permit` above.
 @id("baseline/policies-are-infosecs")
-@reason("Cedar policies can only be written by a SecurityAdmin or SuperAdmin.")
+@reason("Cedar policies can only be written by a SecurityAdmin or SuperAdmin, or by the owner of a personal project in that project.")
 forbid(
   principal,
   action in [Action::"resource:create", Action::"resource:update", Action::"resource:delete"],
@@ -156,10 +156,15 @@ forbid(
 )
 when { resource has type && resource.type == "cedar" }
 unless {
-  principal is User && principal has roles &&
-  // Canonical InfoSec roles (E2 #5). The AuthN layer canonicalizes the provider's
-  // role claim (`superadmin`→SuperAdmin+SecurityAdmin) so only these names appear.
-  (principal.roles.contains("SecurityAdmin") || principal.roles.contains("SuperAdmin"))
+  principal is User && (
+    (principal has roles &&
+     // Canonical InfoSec roles (E2 #5). The AuthN layer canonicalizes the provider's
+     // role claim (`superadmin`→SuperAdmin+SecurityAdmin) so only these names appear.
+     (principal.roles.contains("SecurityAdmin") || principal.roles.contains("SuperAdmin")))
+    // Their own space: a personal project they own (resolved by the choke point).
+    // Its policies apply to calls touching that project only, under the baseline.
+    || (resource has own_project && resource.own_project)
+  )
 };
 
 // ── Authoring RBAC (E2 #5 Phase C) ──

@@ -7,9 +7,9 @@
 // The project is part of the URL (`/p/<project>/<app>/…`), so a link reproduces
 // what you saw; the last choice is remembered in this browser for a bare URL.
 
-import { mcpCall, projectsApi, type ProjectInfo, type ProfileInfo, type OrgRole } from '$lib/services/api';
+import { mcpCall, projectsApi, onboardingApi, type ProjectInfo, type ProfileInfo, type OrgRole, type Onboarding } from '$lib/services/api';
 import { bumpContext } from './apps.svelte.ts';
-import { getSession, orgSecurity } from './auth';
+import { getSession, orgSecurity, ownSpaces } from './auth';
 
 export type Project = {
   name: string;
@@ -120,6 +120,8 @@ export function canWriteIn(ns: string | undefined | null): boolean {
   // server refuses its writes the same way).
   if (getSession()?.user?.role === 'viewer') return false;
   const superadmin = getSession()?.user?.role === 'superadmin';
+  // SuperAdmin does everything, in every org and personal space (29 Nov 2026).
+  if (superadmin) return true;
   const orgRole = (h: string) => myOrgs.find((o) => o.handle === h)?.role ?? null;
   if (ns === 'a3t' || ns === 'system') return superadmin || orgRole(ns) === 'admin';
   const p = projects.find((x) => x.name === ns);
@@ -306,7 +308,23 @@ export async function loadProjects(force = false) {
   return loading;
 }
 
+/// The person's onboarding, once per page load (see `onboard`).
+let onboarding: Onboarding | null = null;
+export function getOnboarding(): Onboarding | null { return onboarding; }
+
+/// Someone new (signed up with Google, GitHub or LinkedIn) gets their handle and
+/// demo project before the lists load, so their first screen already shows it;
+/// for everyone else the flow answers at once with nothing to do.
+async function onboard(): Promise<{ onboarding: Onboarding | null; created: boolean }> {
+  const s = getSession();
+  const r = await onboardingApi.start({ email: s?.user?.email, name: s?.user?.name });
+  if (!r.ok) console.warn('onboarding:', r.error);
+  return { onboarding: r.ok ? (r.data?.onboarding ?? null) : null, created: !!(r.ok && r.data?.created) };
+}
+
 async function loadProjectsNow() {
+  const ob = await onboard();
+  onboarding = ob.onboarding;
   // Namespaces and their counts from the registry; projects (who owns them, your
   // role) from the flow_a3t_projects flow, which leaves out the ones you can't see.
   const [res, mine] = await Promise.all([mcpCall('list_projects', {}), projectsApi.list()]);
@@ -317,6 +335,8 @@ async function loadProjectsNow() {
   profile = mine.ok ? (mine.data?.profile ?? null) : null;
   myOrgs = mine.ok ? (mine.data?.orgs ?? []) : [];
   orgSecurity.set(myOrgs.filter((o) => o.role === 'admin' || o.role === 'securityadmin').map((o) => o.handle));
+  const me = getSession()?.user?.id;
+  ownSpaces.set(infos.filter((i) => i.owner_kind === 'user' && me && i.owner_id === me).map((i) => i.namespace));
   if (!list.length && !infos.length) return; // keep the fallback
   const byName = new Map(list.map((p) => [p.name, p]));
   // A project that holds nothing yet isn't in the registry's namespace list.
@@ -330,5 +350,8 @@ async function loadProjectsNow() {
     .sort((a, b) => Number(a.platform) - Number(b.platform) || a.name.localeCompare(b.name));
   // A remembered project that no longer exists would show an empty dash.
   if (project && !projects.some((p) => p.name === project)) setProject(ALL);
+  // A newcomer works in their demo project: chosen for them when it was just made,
+  // and whenever nothing else is chosen.
+  if (onboarding && (ob.created || !project) && projects.some((p) => p.name === onboarding!.project)) setProject(onboarding.project);
   bumpContext();
 }

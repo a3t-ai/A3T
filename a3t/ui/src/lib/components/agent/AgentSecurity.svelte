@@ -4,16 +4,17 @@
   /// Rules are built as sentences (starters) or written as a policy file
   /// (experts, Advanced); FlowR checks either before it is saved. No Cedar needed.
   import { untrack } from 'svelte';
-  import { agentSpaceApi, securityCatalogue, securityPolicies, type AgentSecurity, type CatalogueEntry } from '$lib/services/api';
+  import * as YAML from 'yaml';
+  import { agentSpaceApi, securityPolicies, orgPolicy, type AgentSecurity } from '$lib/services/api';
   import type { AgentRec } from './agentData';
 
   // The agent's rules are security: its org's admins and security admins change
   // them (FlowR says so in `policy.can_edit`), not its project's writers.
   let { agent }: { agent: AgentRec; canEdit?: boolean } = $props();
+  // Its rules themselves are edited in the rules editor (AgentRules, Security › Rules).
 
   type Rule = { cannot?: string[]; needs_approval?: string[]; timeout?: string; on?: { tools?: string[]; models?: { not_in?: string[]; in?: string[] } }; reason: string; who?: unknown };
   let prof = $state<AgentSecurity | null>(null);
-  let cat = $state<CatalogueEntry[]>([]);
   let err = $state('');
   /// GOV-4: its policy no longer compiles, so it is stopped until fixed.
   let brokenErr = $state('');
@@ -22,43 +23,53 @@
 
   async function load() {
     err = '';
-    const [p, c, h] = await Promise.all([agentSpaceApi.security(agent.id), securityCatalogue(), securityPolicies.health()]);
+    const [p, h] = await Promise.all([agentSpaceApi.security(agent.id), securityPolicies.health()]);
     brokenErr = h.ok ? (h.data?.broken ?? []).find((b) => b.kind === 'agent' && b.owner === agent.id)?.errors.join('; ') ?? '' : '';
     if (!p.ok) { err = p.error ?? 'Could not read its profile.'; return; }
     prof = p.data!;
-    if (c.ok) cat = c.data!.permissions;
-    source = prof.policy.source ?? '';
   }
-  $effect(() => { agent.id; untrack(() => void load()); });
+  $effect(() => { agent.id; untrack(() => { void load(); void loadRegistry(); }); });
+
+  // ── Its owner's registry (the org or personal space whose project it is in):
+  // the policies it may run under (files with no applies_to), the owner's own
+  // roles, and the hosts the owner's enforced egress files allow ──
+  let regPolicies = $state<string[]>([]);
+  let regRoles = $state<string[]>([]);
+  let regHosts = $state<string[]>([]);
+  let owner = $state('');
+  async function loadRegistry() {
+    const a = await orgPolicy.files(`agent:${agent.id}`);
+    owner = String((a.data as any)?.owner ?? '');
+    regPolicies = []; regRoles = []; regHosts = [];
+    if (!owner) return;
+    const f = await orgPolicy.files(owner);
+    if (!f.ok) return;
+    for (const x of f.data?.files ?? []) {
+      const y = parseY(x.content);
+      if (x.kind === 'policy' && !y.applies_to && y.name) regPolicies.push(`${owner}/${y.name}`);
+      else if (x.kind === 'role' && y.name) regRoles.push(`${owner}/${y.name}`);
+      else if (x.path.startsWith('egress/') && x.enforced !== false) regHosts.push(...((y.hosts ?? []) as any[]).map(String));
+    }
+    regHosts = [...new Set(regHosts)];
+  }
+  const parseY = (t: string): any => { try { return YAML.parse(t) ?? {}; } catch { return {}; } };
 
   // Only what the engine enforces: app visibility (apps.*) is a console matter, not an agent's limit.
-  const choices = $derived(cat.filter((p) => !p.enforced_by));
-  const label = (id: string) => cat.find((p) => p.id === id)?.label ?? id;
   const rules = $derived<Rule[]>(((prof?.policy as any)?.file?.rules ?? []) as Rule[]);
   const expertCedar = $derived<string | undefined>((prof?.policy as any)?.file?.cedar);
 
-  // ── The file, written back as YAML (JSON values are valid YAML) ──
-  function fileOf(rs: Rule[], ceiling: string[] | null = ceilingNow, uses: string[] = usesNow, egress: string[] | null = egressNow, budget: Budget | null = budgetNow, redact: boolean = piiNow): string {
-    const lines = ['kind: a3t/policy', 'name: profile', `description: ${JSON.stringify(`What ${agent.name} may not do, wherever it runs.`)}`];
-    if (ceiling) lines.push(`role_ceiling: ${JSON.stringify(ceiling)}`);
-    if (uses.length) lines.push(`uses: ${JSON.stringify(uses)}`);
-    if (egress) lines.push(`egress: ${JSON.stringify(egress)}`);
-    if (budget && Object.keys(budget).length) lines.push(`budget: ${JSON.stringify(budget)}`);
-    if (redact) lines.push('pii: redact');
-    if (rs.length) {
-      lines.push('rules:');
-      for (const r of rs) {
-        if (r.needs_approval?.length) {
-          lines.push(`  - needs_approval: ${JSON.stringify(r.needs_approval)}`);
-          if (r.timeout) lines.push(`    timeout: ${JSON.stringify(r.timeout)}`);
-        } else lines.push(`  - cannot: ${JSON.stringify(r.cannot ?? [])}`);
-        if (r.who) lines.push(`    who: ${JSON.stringify(r.who)}`);
-        if (r.on && Object.keys(r.on).length) lines.push(`    on: ${JSON.stringify(r.on)}`);
-        lines.push(`    reason: ${JSON.stringify(r.reason)}`);
-      }
-    }
-    if (expertCedar) lines.push('cedar: |', ...expertCedar.trimEnd().split('\n').map((l) => `  ${l}`));
-    return lines.join('\n') + '\n';
+  // ── The file: its rules stay exactly as written (Security › Rules edits them);
+  // only the setting changed here is replaced ──
+  function fileOf(_rs: Rule[], ceiling: string[] | null = ceilingNow, uses: string[] = usesNow, egress: string[] | null = egressNow, budget: Budget | null = budgetNow, redact: boolean = piiNow): string {
+    const base = parseY(prof?.policy.source ?? '');
+    const doc: any = Object.keys(base).length ? { ...base } : { kind: 'a3t/policy', name: 'profile', description: `What ${agent.name} may not do, wherever it runs.` };
+    const put = (k: string, v: any) => { if (v === null || v === undefined || (Array.isArray(v) && !v.length && k === 'uses')) delete doc[k]; else doc[k] = v; };
+    put('role_ceiling', ceiling);
+    put('uses', uses);
+    put('egress', egress);
+    put('budget', budget && Object.keys(budget).length ? budget : null);
+    put('pii', redact ? 'redact' : null);
+    return YAML.stringify(doc, { lineWidth: 100 });
   }
 
   async function save(yaml: string, what: string) {
@@ -74,13 +85,16 @@
 
   // ── Role ceiling (UI-3): the most authority it carries, whoever runs it ──
   const ceilingNow = $derived<string[] | null>(((prof?.policy as any)?.file?.role_ceiling ?? null) as string[] | null);
-  const ROLES = ['Admin', 'Operator', 'Viewer'];
+  /// The baseline roles and the owner's own: mark the ones it never carries.
+  const ROLES = $derived(['Admin', 'Operator', 'Viewer', ...regRoles]);
+  const excludedNow = $derived(ceilingNow ? ROLES.filter((r) => !ceilingNow!.includes(r)) : []);
   let editCeiling = $state(false);
-  let ceilPick = $state<Record<string, boolean>>({});
-  function startCeiling() { ceilPick = Object.fromEntries(ROLES.map((r) => [r, ceilingNow ? ceilingNow.includes(r) : true])); editCeiling = true; }
+  let excl = $state<Record<string, boolean>>({});
+  function startCeiling() { excl = Object.fromEntries(ROLES.map((r) => [r, excludedNow.includes(r)])); editCeiling = true; }
   async function saveCeiling(clear = false) {
-    const picked = ROLES.filter((r) => ceilPick[r]);
-    const next = clear ? null : picked;
+    const kept = ROLES.filter((r) => !excl[r]);
+    // Nothing excluded: no ceiling at all.
+    const next = clear || kept.length === ROLES.length ? null : kept;
     const empty = !rules.length && !expertCedar && !next && !usesNow.length && !egressNow && !budgetNow && !piiNow;
     if (await save(empty ? '' : fileOf(rules, next), 'ceiling')) editCeiling = false;
   }
@@ -88,18 +102,29 @@
   // ── Org policies it runs under (GOV-6): a policy with no applies_to binds
   // only where it is named, here or in a flow's metadata.a3t.policyRef ──
   const usesNow = $derived<string[]>(((prof?.policy as any)?.file?.uses ?? []) as string[]);
-  let newUse = $state('');
+  let editUses = $state(false);
+  let pickUse = $state('');
   async function setUses(next: string[]) {
     const empty = !rules.length && !expertCedar && !ceilingNow && !next.length && !egressNow && !budgetNow && !piiNow;
-    if (await save(empty ? '' : fileOf(rules, ceilingNow, next), 'uses')) newUse = '';
+    if (await save(empty ? '' : fileOf(rules, ceilingNow, next), 'uses')) pickUse = '';
   }
 
   // ── Where it may call out to (RT-1): within its org's egress files ──
   const egressNow = $derived<string[] | null>(((prof?.policy as any)?.file?.egress ?? null) as string[] | null);
   let newHost = $state('');
+  let editEgress = $state(false);
+  let egOnly = $state(false);
+  let egHosts = $state<string[]>([]);
+  let egPick = $state<Record<string, boolean>>({});
+  function startEgress() {
+    egOnly = !!egressNow; egHosts = [...new Set([...(egressNow ?? []), ...regHosts])];
+    egPick = Object.fromEntries(egHosts.map((h) => [h, !!egressNow?.includes(h)])); newHost = ''; editEgress = true;
+  }
+  function addHost() { const h = newHost.trim(); if (!h) return; if (!egHosts.includes(h)) egHosts = [...egHosts, h]; egPick = { ...egPick, [h]: true }; newHost = ''; }
+  async function saveEgress() { await setEgress(egOnly ? egHosts.filter((h) => egPick[h]) : null); }
   async function setEgress(next: string[] | null) {
     const empty = !rules.length && !expertCedar && !ceilingNow && !usesNow.length && !next && !budgetNow && !piiNow;
-    if (await save(empty ? '' : fileOf(rules, ceilingNow, usesNow, next), 'egress')) newHost = '';
+    if (await save(empty ? '' : fileOf(rules, ceilingNow, usesNow, next), 'egress')) { newHost = ''; editEgress = false; }
   }
 
   // ── Budget (RT-4): over it, it stops until tomorrow (UTC) and an alert is logged ──
@@ -123,36 +148,6 @@
     await save(empty ? '' : fileOf(rules, ceilingNow, usesNow, egressNow, budgetNow, on), 'pii');
   }
 
-  // ── Add a rule (starters) ──
-  let adding = $state(false);
-  let nWhat = $state('');
-  /// 'cannot': it may not; 'approval': only once a person approves each call (GOV-8).
-  let nKind = $state<'cannot' | 'approval'>('cannot');
-  let nTimeout = $state('');
-  let nTools = $state('');
-  let nModels = $state('');
-  let nReason = $state('');
-  const needsTools = $derived(nWhat === 'tools.external');
-  const needsModels = $derived(nWhat === 'models.use');
-  async function addRule() {
-    if (!nWhat || !nReason.trim()) { err = nKind === 'approval' ? 'Pick what needs approval, and say why: the approver reads it.' : 'Pick what it may not do, and say why: people see the reason when it is refused.'; return; }
-    const on: Rule['on'] = {};
-    const tools = nTools.split(',').map((t) => t.trim()).filter(Boolean);
-    const models = nModels.split(',').map((t) => t.trim()).filter(Boolean);
-    if (needsTools && tools.length) on.tools = tools;
-    if (needsModels && models.length) on.models = { not_in: models };
-    const what = nKind === 'approval' ? { needs_approval: [nWhat], ...(nTimeout ? { timeout: nTimeout } : {}) } : { cannot: [nWhat] };
-    const next = [...rules, { ...what, ...(Object.keys(on).length ? { on } : {}), reason: nReason.trim() }];
-    if (await save(fileOf(next), 'add')) { adding = false; nWhat = ''; nTools = ''; nModels = ''; nReason = ''; nTimeout = ''; nKind = 'cannot'; }
-  }
-  async function removeRule(i: number) {
-    const next = rules.filter((_, j) => j !== i);
-    await save(next.length || expertCedar || ceilingNow || usesNow.length || egressNow || budgetNow || piiNow ? fileOf(next) : '', `rm${i}`);
-  }
-
-  // ── Advanced: the file itself ──
-  let advanced = $state(false);
-  let source = $state('');
   const list = (v: any): string[] => Array.isArray(v) ? v.map(String) : v ? [String(v)] : [];
 </script>
 
@@ -179,29 +174,40 @@
       <ul class="rows wide">
         <li><span class="lbl">Model</span><span class="val mono">{list(prof.bound_to.model).join(', ') || 'the platform default'}</span><span></span></li>
         <li><span class="lbl">MCP servers</span><span class="val mono">{list(prof.bound_to.mcp_servers).join(', ') || 'none'}</span><span></span></li>
-        <li><span class="lbl">Role ceiling</span><span class="val">{ceilingNow ? (ceilingNow.length ? `at most ${ceilingNow.join(', ')} — its roles are the caller's roles that are also here` : 'no roles: it can do nothing a role grants') : 'not narrowed: it carries the roles of whoever runs it'}</span>
+        <li><span class="lbl">Role ceiling</span><span class="val">{#if ceilingNow && excludedNow.length}<span class="picks"><span class="lead">never acts as</span>{#each excludedNow as r (r)}<span class="pick x">{r}</span>{/each}</span>{:else if ceilingNow}no roles: it can do nothing a role grants{:else}not narrowed: it carries the roles of whoever runs it{/if}</span>
           {#if canEdit}<button class="btn2" onclick={startCeiling}>Change</button>{:else}<span></span>{/if}</li>
         {#if editCeiling}
           <li class="full"><span class="val">
-            {#each ROLES as r (r)}<label class="chk"><input type="checkbox" bind:checked={ceilPick[r]} /> {r}</label>{/each}
-            <span class="acts"><button class="btn2 primary" disabled={!!busy} onclick={() => saveCeiling()}>{busy === 'ceiling' ? 'Checking…' : 'Save ceiling'}</button>
+            <span class="picks"><span class="lead">never acts as</span>{#each ROLES as r (r)}<button class="pick" class:x={excl[r]} aria-pressed={!!excl[r]} title={excl[r] ? `${r}: excluded — click to allow` : `${r}: allowed — click to exclude`} onclick={() => (excl = { ...excl, [r]: !excl[r] })}>{excl[r] ? '✕ ' : ''}{r}</button>{/each}</span>
+            <span class="dim small">Pick the roles it never acts as, even when someone with that role runs it. Its roles are the caller's, minus these.</span>
+            <span class="acts"><button class="btn2 primary" disabled={!!busy} onclick={() => saveCeiling()}>{busy === 'ceiling' ? 'Checking…' : 'Save'}</button>
               {#if ceilingNow}<button class="btn2 quiet" disabled={!!busy} onclick={() => saveCeiling(true)}>Remove the ceiling</button>{/if}
               <button class="btn2 quiet" onclick={() => (editCeiling = false)}>Cancel</button></span></span></li>
         {/if}
-        <li><span class="lbl">Runs under</span><span class="val">{usesNow.length ? usesNow.join(', ') : 'no named org policies (those that apply everywhere still do)'}</span><span></span></li>
-        {#if canEdit}
+        <li><span class="lbl">Runs under</span><span class="val">{#if usesNow.length}<span class="picks">{#each usesNow as u (u)}<span class="pick on">{u}</span>{/each}</span>{:else}no named org policies (those that apply everywhere still do){/if}</span>
+          {#if canEdit}<button class="btn2" onclick={() => { editUses = !editUses; pickUse = ''; }}>Change</button>{:else}<span></span>{/if}</li>
+        {#if editUses}
           <li class="full"><span class="val">
-            {#each usesNow as u (u)}<button class="btn2 quiet" disabled={!!busy} onclick={() => setUses(usesNow.filter((x) => x !== u))}>Drop {u}</button>{/each}
-            <input class="mono" bind:value={newUse} placeholder="org/policy-name" />
-            <button class="btn2" disabled={!!busy || !/^[^/\s]+\/[a-z0-9][a-z0-9-]*$/.test(newUse.trim())} onclick={() => setUses([...usesNow, newUse.trim()])}>{busy === 'uses' ? 'Checking…' : 'Add'}</button></span></li>
+            {#if usesNow.length}<span class="picks">{#each usesNow as u (u)}<button class="pick" disabled={!!busy} onclick={() => setUses(usesNow.filter((x) => x !== u))} title="Stop running under it">{u} ✕</button>{/each}</span>{/if}
+            {#if regPolicies.filter((x) => !usesNow.includes(x)).length}
+              <span class="row2"><select bind:value={pickUse} aria-label="Policy"><option value="">Pick one of {owner}'s policies…</option>{#each regPolicies.filter((x) => !usesNow.includes(x)) as x (x)}<option value={x}>{x}</option>{/each}</select>
+                <button class="btn2 primary" disabled={!!busy || !pickUse} onclick={() => setUses([...usesNow, pickUse])}>{busy === 'uses' ? 'Checking…' : 'Add'}</button></span>
+            {:else}<span class="dim small">{owner ? `${owner} has no policies to run under (policy files with no applies_to, in Security › Files).` : 'Its owner has no policy files.'}</span>{/if}
+            <span class="acts"><button class="btn2 quiet" onclick={() => (editUses = false)}>Done</button></span></span></li>
         {/if}
-        <li><span class="lbl">Calls out to</span><span class="val">{egressNow ? (egressNow.length ? egressNow.join(', ') : 'nowhere') : 'wherever its org allows (never private or cloud-metadata addresses)'}</span><span></span></li>
-        {#if canEdit}
+        <li><span class="lbl">Calls out to</span><span class="val">{#if egressNow?.length}<span class="picks">{#each egressNow as h (h)}<span class="pick on">{h}</span>{/each}</span>{:else if egressNow}nowhere{:else}wherever its org allows (never private or cloud-metadata addresses){/if}</span>
+          {#if canEdit}<button class="btn2" onclick={startEgress}>Change</button>{:else}<span></span>{/if}</li>
+        {#if editEgress}
           <li class="full"><span class="val">
-            {#each egressNow ?? [] as h (h)}<button class="btn2 quiet" disabled={!!busy} onclick={() => setEgress((egressNow ?? []).filter((x) => x !== h))}>Drop {h}</button>{/each}
-            <input class="mono" bind:value={newHost} placeholder="api.github.com or *.slack.com" />
-            <button class="btn2" disabled={!!busy || !/^(\*\.)?[a-z0-9.-]+$/i.test(newHost.trim())} onclick={() => setEgress([...(egressNow ?? []), newHost.trim()])}>{busy === 'egress' ? 'Checking…' : 'Allow only these'}</button>
-            {#if egressNow}<button class="btn2 quiet" disabled={!!busy} onclick={() => setEgress(null)}>Back to its org's list</button>{/if}</span></li>
+            <span class="picks"><button class="pick" class:on={!egOnly} aria-pressed={!egOnly} onclick={() => (egOnly = false)}>Wherever {owner || 'its org'} allows</button>
+              <button class="pick" class:on={egOnly} aria-pressed={egOnly} onclick={() => (egOnly = true)}>Only these hosts</button></span>
+            {#if egOnly}
+              <span class="picks">{#each egHosts as h (h)}<button class="pick" class:on={egPick[h]} aria-pressed={!!egPick[h]} onclick={() => (egPick = { ...egPick, [h]: !egPick[h] })}>{egPick[h] ? '✓ ' : ''}{h}</button>{/each}</span>
+              <span class="row2"><input class="mono" bind:value={newHost} placeholder="another host: api.example.com or *.example.com" onkeydown={(e) => { if (e.key === 'Enter') addHost(); }} />
+                <button class="btn2" disabled={!/^(\*\.)?[a-z0-9.-]+$/i.test(newHost.trim())} onclick={addHost}>Add host</button></span>
+            {/if}
+            <span class="acts"><button class="btn2 primary" disabled={!!busy || (egOnly && !egHosts.some((h) => egPick[h]))} onclick={saveEgress}>{busy === 'egress' ? 'Checking…' : 'Save'}</button>
+              <button class="btn2 quiet" onclick={() => (editEgress = false)}>Cancel</button></span></span></li>
         {/if}
         <li><span class="lbl">Budget</span><span class="val">{budgetNow ? [budgetNow.runs_per_day ? `${budgetNow.runs_per_day} turns a day` : '', budgetNow.tokens_per_day ? `${budgetNow.tokens_per_day.toLocaleString()} model tokens a day` : '', budgetNow.key_calls_per_minute ? `${budgetNow.key_calls_per_minute} calls a minute per key` : ''].filter(Boolean).join(' · ') : 'none set'}{usedToday ? ` — today: ${usedToday.turns} turns, ${usedToday.tokens.toLocaleString()} tokens` : ''}</span>
           {#if canEdit}<button class="btn2" onclick={startBudget}>Change</button>{:else}<span></span>{/if}</li>
@@ -220,71 +226,23 @@
       </ul>
     </div>
 
-    <div class="card">
-      <div class="card-head"><h3>3 · Its own rules</h3><span>travel with it when it is copied or sold</span>
-        {#if canEdit}<span class="grow"></span><button class="btn2 quiet" onclick={() => { advanced = !advanced; source = prof?.policy.source ?? ''; }}>{advanced ? 'Rules' : 'Advanced'}</button>{/if}</div>
-      {#if !advanced}
-        {#if rules.length}
-          <ul class="rows wide">
-            {#each prof.policy.rules as sentence, i (i)}
-              <li><span class="val">{sentence}</span><span></span>
-                {#if canEdit}<button class="btn2" disabled={!!busy} onclick={() => removeRule(i)}>{busy === `rm${i}` ? 'Removing…' : 'Remove'}</button>{:else}<span></span>{/if}</li>
-            {/each}
-          </ul>
-        {:else}<p class="dim">No rules of its own: it may do whatever its bindings and the policies where it runs allow.</p>{/if}
-        {#if expertCedar}<p class="dim">Plus expert Cedar rules (see Advanced).</p>{/if}
-
-        {#if canEdit}
-          {#if adding}
-            <div class="review">
-              <div class="fields">
-                <label class="fld">Kind
-                  <select bind:value={nKind}>
-                    <option value="cannot">It may not</option>
-                    <option value="approval">It needs a person's approval to</option>
-                  </select></label>
-                {#if nKind === 'approval'}<label class="fld">Ask for up to
-                  <select bind:value={nTimeout}>
-                    <option value="">a day (the default)</option>
-                    <option value="15m">15 minutes</option><option value="1h">1 hour</option><option value="4h">4 hours</option>
-                    <option value="3d">3 days</option><option value="7d">7 days</option>
-                  </select></label>{/if}
-                <label class="fld full">{nKind === 'approval' ? 'Needs approval to' : 'It may not'}
-                  <select bind:value={nWhat}>
-                    <option value="">Pick…</option>
-                    {#each choices as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
-                  </select></label>
-                {#if needsTools}<label class="fld full">Only tools named <small>comma-separated; * matches anything, e.g. github*</small><input bind:value={nTools} placeholder="empty: every tool of a connected server" /></label>{/if}
-                {#if needsModels}<label class="fld full">Except these models <small>comma-separated resource names</small><input class="mono" bind:value={nModels} placeholder="a3t/claude-cli-max" /></label>{/if}
-                <label class="fld full">Why <small>{nKind === 'approval' ? 'shown to the approver' : 'shown when it is refused'}</small><input bind:value={nReason} placeholder="It works only with the customer's own systems." /></label>
-              </div>
-              {#if nWhat && nKind === 'approval'}<p class="dim">Each time this agent would {label(nWhat).toLowerCase()}{needsTools && nTools ? ` (tools named ${nTools})` : ''}, it waits until the person it acts for approves that one call in their Approvals inbox or the chat. Unanswered, it is refused.</p>
-              {:else if nWhat}<p class="dim">This agent may not {label(nWhat).toLowerCase()}{needsTools && nTools ? ` (tools named ${nTools})` : ''}{needsModels && nModels ? ` (models other than ${nModels})` : ''}.</p>{/if}
-              <div class="acts"><button class="btn2 primary" disabled={!!busy} onclick={addRule}>{busy === 'add' ? 'Checking…' : 'Add rule'}</button><button class="btn2 quiet" onclick={() => (adding = false)}>Cancel</button></div>
-            </div>
-          {:else}<div class="acts"><button class="btn2 primary" onclick={() => (adding = true)}>+ Rule</button></div>{/if}
-        {/if}
-      {:else}
-        <p class="dim">The policy file: <span class="mono">kind: a3t/policy</span> with <span class="mono">rules</span>, and for experts a <span class="mono">cedar:</span> block of <span class="mono">forbid</span> statements. It applies to this agent only. FlowR checks it before saving.</p>
-        <textarea class="cedar" rows="16" spellcheck="false" bind:value={source} readonly={!canEdit}></textarea>
-        {#if canEdit}<div class="acts"><button class="btn2 primary" disabled={!!busy || source === (prof.policy.source ?? '')} onclick={() => save(source, 'raw')}>{busy === 'raw' ? 'Checking…' : source.trim() ? 'Check and save' : 'Remove the policy'}</button>
-          <button class="btn2 quiet" disabled={source === (prof.policy.source ?? '')} onclick={() => (source = prof?.policy.source ?? '')}>Discard</button></div>{/if}
-      {/if}
-    </div>
-
-    {#if !canEdit}<p class="dim">Only the org's admins and security admins change these rules.</p>{/if}
-
-    {#if prof.policy.history?.length}
-      <div class="card">
-        <div class="card-head"><h3>Changes</h3><span>every change to its rules, kept</span></div>
-        <ul class="rows wide">
-          {#each prof.policy.history as h (h.version)}
-            <li><span class="lbl mono">{h.version}</span><span class="val">{h.action} · {h.by} · {new Date(h.at).toLocaleString()}</span><span></span></li>
-          {/each}
-        </ul>
-      </div>
-    {/if}
+    {#if !canEdit}<p class="dim">Only the org's admins and security admins, or the owner of its personal project, change these rules.</p>{/if}
 
     <p class="dim">{prof.note}</p>
   {/if}
 </section>
+
+<style>
+  .picks { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
+  span.pick { cursor: default; }
+  .pick { display: inline-flex; align-items: center; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-surface); font: 12.5px var(--font-sans); color: var(--text-1); cursor: pointer; }
+  .pick.x { color: var(--err, #b42318); border-color: color-mix(in srgb, var(--err, #b42318) 40%, var(--border)); background: color-mix(in srgb, var(--err, #b42318) 7%, transparent); }
+  .pick.on { border-color: var(--ok, #1a7158); color: var(--ok, #1a7158); background: color-mix(in srgb, var(--ok, #1a7158) 8%, transparent); }
+  .picks { width: 100%; }
+  li.full > .val { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+  .lead { font-size: 12.5px; color: var(--text-3); align-self: center; margin-right: 2px; }
+  .row2 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row2 { width: 100%; }
+  .row2 select, .row2 input { flex: 1 1 220px; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface); font: 13px var(--font-sans); }
+  .small { font-size: 12px; }
+</style>

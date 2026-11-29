@@ -17,7 +17,7 @@ Runs one [AQL](../../concepts/aql/) statement on an ADB resource. `call: clawdb`
 |---|---|---|
 | `query` | The statement | AQL text, e.g. `RECALL FROM EPISODIC WHERE host = $host LIMIT 5` |
 | `variables` | Values for `$names` in the statement | `{ host: ${ .host } }` |
-| `_resource` | Which ADB | `<project>/<name>` of an `adb` resource, e.g. `a3t/adb` |
+| `_resource` | Which ADB | `<project>/<name>` of an `adb` resource, e.g. `a3t/db_a3t_adb` |
 | `url` | Instead of `_resource`: an ADB address | Rarely needed |
 
 One of `_resource` or `url` is required; there is no default. **Output:** the `data` part of ADB's answer. For a `RECALL` it holds the records, each with `id`, `memory_type` and `data`; A3T's own flows read them as `.data.records // .records`. An error from ADB is a `communication` error (status 502).
@@ -31,7 +31,7 @@ On a memory branch, the statement is sent to that branch: `BRANCH` is added afte
       query: RECALL FROM EPISODIC WHERE order_id = $order LIMIT 5
       variables:
         order: ${ .order_id }
-      _resource: a3t/adb
+      _resource: a3t/db_a3t_adb
     export:
       as: '${ $context + {history: (.data.records // .records // [])} }'
 ```
@@ -73,7 +73,7 @@ Like `call: http`, `call: mcp` leaves A3T, so it is refused on a memory branch a
 
 ## call: lancedb
 
-Reads and writes **A3T's platform tables** (users, projects, agent configs, …) on the `a3t/a3t-platform-db` resource. It is what A3T's own `a3t/flow_a3t_*` flows use. It is not meant for a project's own data: use ADB for that.
+Reads and writes **A3T's platform tables** (users, projects, agent configs, …) on the `a3t/db_a3t_platform` resource. It is what A3T's own `a3t/flow_a3t_*` flows use. It is not meant for a project's own data: use ADB for that.
 
 | `with` field | What to put |
 |---|---|
@@ -85,7 +85,7 @@ Reads and writes **A3T's platform tables** (users, projects, agent configs, …)
 | `values` | For `update`: an object of column → new value |
 | `schema` | For `create_table`: an object whose keys are the columns |
 | `mode` | For `create_table`: `create_if_not_exists` (the default) or `create_or_reset_empty` |
-| `_resource` | Default `a3t/a3t-platform-db` |
+| `_resource` | Default `a3t/db_a3t_platform` |
 
 | Operation | Output |
 |---|---|
@@ -117,7 +117,7 @@ A knowledge graph of `(head, relation, tail)` facts, with RotatE embeddings for 
 | `with` field | What to put |
 |---|---|
 | `operation` | `ingest`, `train`, `score`, `predict_tail`, `predict_head`, `neighbors`, `lookup`, `entities`, `relations`, `stats` (the default) |
-| `_resource` | A resource whose `config.db_path` holds the graph, e.g. `a3t/a3t-kg-db` |
+| `_resource` | A resource whose `config.db_path` holds the graph, e.g. `a3t/db_a3t_kg` |
 
 | Operation | Fields | Output |
 |---|---|---|

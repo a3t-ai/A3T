@@ -20,6 +20,17 @@
 //!
 //! Org admins and org security admins manage their own org; platform
 //! SuperAdmin and SecurityAdmin manage any.
+//!
+//! The same files, at every level (one editor, `.ai/POLICY_LEVELS.md`): the key
+//! (`{org}` above) names an owner of files —
+//! - an org, by its slug;
+//! - a personal space, by its owner's handle (handles share one space with org
+//!   slugs): its files apply to the owner's personal projects, and the owner
+//!   (or platform InfoSec) manages them;
+//! - an agent, as `agent:<id>`: its own policy (`policies/profile.yaml`) and,
+//!   read only, what it inherits (`policies/from-<parent>.yaml`). Kept where an
+//!   agent's policy always is (it travels with the agent), served here in the
+//!   same shape; see [`crate::agent_space::security`].
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -37,7 +48,7 @@ use tracing::info;
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 use crate::platform_db::{open_platform_db, PlatformDb};
 
 /// The org's files as they are now: `commit` holds the file's version (`v<n>`).
@@ -53,6 +64,9 @@ const SHADOW_COLUMNS: [&str; 4] = ["org", "path", "updated_by", "updated_at"];
 /// Every version of every file, and every removal and switch, with who and when.
 pub const HISTORY: &str = "org_policy_history";
 const HISTORY_COLUMNS: [&str; 8] = ["org", "path", "version", "action", "kind", "content", "by", "at"];
+
+/// An agent's rules can't be switched off or run in shadow: it has one file, always on.
+const ALWAYS_ON: &str = "an agent's rules are always on: change or remove its policies/profile.yaml instead";
 
 /// The most files an org keeps, and the largest file.
 const MAX_FILES: usize = 300;
@@ -94,7 +108,7 @@ pub fn router(storage: Arc<dyn StorageBackend>) -> Router {
 // ── Tables ───────────────────────────────────────────────────────────────────
 
 async fn db(s: &dyn StorageBackend) -> Result<Arc<dyn PlatformDb>, String> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     for (t, cols) in [(FILES, &FILE_COLUMNS[..]), (OFF, &OFF_COLUMNS[..]), (SHADOW, &SHADOW_COLUMNS[..]), (HISTORY, &HISTORY_COLUMNS[..])] {
         let schema: Map<String, Value> = cols.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(t, Some(&schema), "create_if_not_exists").await?;
@@ -173,6 +187,51 @@ pub async fn org_id(s: &dyn StorageBackend, org: &str) -> Option<String> {
         .ok().and_then(|r| r.into_iter().next()).map(|r| col(&r, "id")).filter(|i| !i.is_empty())
 }
 
+/// Who owns a key's files: an org (its id) or a personal space (its owner).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    Org { id: String },
+    Personal { user_id: String },
+}
+
+/// The user whose personal space a handle names.
+pub async fn personal_user(s: &dyn StorageBackend, handle: &str) -> Option<String> {
+    query_platform_table(s, "profiles", Some(format!("handle = {}", sql_quote(handle))), 1).await
+        .ok().and_then(|r| r.into_iter().next()).map(|r| col(&r, "user_id")).filter(|u| !u.is_empty())
+}
+
+/// The handle of a user's personal space.
+pub async fn handle_of_user(s: &dyn StorageBackend, user_id: &str) -> Option<String> {
+    query_platform_table(s, "profiles", Some(format!("user_id = {}", sql_quote(user_id))), 1).await
+        .ok().and_then(|r| r.into_iter().next()).map(|r| col(&r, "handle")).filter(|h| !h.is_empty())
+}
+
+/// The owner a key names: an org slug first (handles and slugs share one
+/// space, so at most one matches), else a personal space's handle.
+pub async fn owner_of(s: &dyn StorageBackend, key: &str) -> Option<Owner> {
+    if agent_key(key).is_some() {
+        return None;
+    }
+    if let Some(id) = org_id(s, key).await {
+        return Some(Owner::Org { id });
+    }
+    personal_user(s, key).await.map(|user_id| Owner::Personal { user_id })
+}
+
+/// `agent:<id>` → the agent's id.
+pub fn agent_key(key: &str) -> Option<&str> {
+    key.strip_prefix("agent:").filter(|id| !id.is_empty())
+}
+
+/// The owner whose settings and change queue a key uses: the key itself, or for
+/// `agent:<id>` the agent's org (or the handle of its personal project's owner).
+/// `(owner key, the agent's id when the key named one)`.
+pub async fn resolve_key(s: &dyn StorageBackend, principal: &Principal, key: &str) -> Result<(String, Option<String>), Response> {
+    let Some(id) = agent_key(key) else { return Ok((key.to_string(), None)) };
+    let owner = crate::agent_space::security::owner_key(s, principal, id).await?;
+    Ok((owner, Some(id.to_string())))
+}
+
 /// What the org's enforced files would be after a change (GOV-2 replay): the
 /// enforced files with `drafts` in place, `removed` taken out and `switch_on`
 /// switched on (a shadow file being promoted). `(projects, [(path, text)])`.
@@ -204,9 +263,13 @@ pub async fn all_shadow_files(s: &dyn StorageBackend) -> std::collections::BTree
     out
 }
 
-/// The org's projects (their namespaces): where its files may apply.
+/// The owner's projects (their namespaces): where its files may apply. An
+/// org's projects, or a personal space's (its owner's personal projects).
 pub async fn org_projects(s: &dyn StorageBackend, org: &str) -> Vec<String> {
-    let filter = format!("owner_kind = 'org' AND owner = {}", sql_quote(org));
+    let filter = match owner_of(s, org).await {
+        Some(Owner::Personal { user_id }) => format!("owner_kind = 'user' AND owner_id = {}", sql_quote(&user_id)),
+        _ => format!("owner_kind = 'org' AND owner = {}", sql_quote(org)),
+    };
     let mut out: Vec<String> = query_platform_table(s, "projects", Some(filter), 10_000).await.unwrap_or_default()
         .iter().map(|r| col(r, "namespace")).filter(|n| !n.is_empty()).collect();
     out.sort();
@@ -276,8 +339,7 @@ async fn changed() {
 // ── Who may manage an org's files ────────────────────────────────────────────
 
 async fn org_exists(s: &dyn StorageBackend, org: &str) -> bool {
-    query_platform_table(s, "orgs", Some(format!("slug = {}", sql_quote(org))), 1).await
-        .map(|r| !r.is_empty()).unwrap_or(false)
+    owner_of(s, org).await.is_some()
 }
 
 fn platform_infosec(principal: &Principal) -> bool {
@@ -304,17 +366,20 @@ pub(crate) async fn may_manage(s: &dyn StorageBackend, principal: &Principal, or
     if platform_infosec(principal) {
         return Ok(());
     }
-    let nope = || err(StatusCode::NOT_FOUND, format!("no org {org:?} whose security you manage"));
-    let org_id = query_platform_table(s, "orgs", Some(format!("slug = {}", sql_quote(org))), 1).await
-        .ok().and_then(|r| r.into_iter().next()).map(|r| col(&r, "id")).ok_or_else(nope)?;
-    if manages_org_security(s, principal, &org_id).await { Ok(()) } else { Err(nope()) }
+    let nope = || err(StatusCode::NOT_FOUND, format!("no org or personal space {org:?} whose security you manage"));
+    match owner_of(s, org).await.ok_or_else(nope)? {
+        Owner::Org { id } if manages_org_security(s, principal, &id).await => Ok(()),
+        // A personal space: its owner looks after its rules.
+        Owner::Personal { user_id } if flowr_policy::namespace::acting_user(principal) == Some(user_id.as_str()) => Ok(()),
+        _ => Err(nope()),
+    }
 }
 
-/// Both: the org exists, and the caller manages its security.
+/// Both: the owner (org or personal space) exists, and the caller manages its security.
 pub async fn allowed(s: &dyn StorageBackend, principal: &Principal, org: &str) -> Result<(), Response> {
     may_manage(s, principal, org).await?;
     if !org_exists(s, org).await {
-        return Err(err(StatusCode::NOT_FOUND, format!("no org {org:?}")));
+        return Err(err(StatusCode::NOT_FOUND, format!("no org or personal space {org:?}")));
     }
     Ok(())
 }
@@ -342,6 +407,9 @@ fn refused(errors: Vec<String>, what: &str) -> Response {
 // ── Files ────────────────────────────────────────────────────────────────────
 
 async fn list_files(State(s): St, p: P, Path(org): Path<String>) -> Response {
+    if let Some(id) = agent_key(&org) {
+        return both(crate::agent_space::security::files_view(s.as_ref(), &who(p), id).await);
+    }
     both(async {
         let s = s.as_ref();
         allowed(s, &who(p), &org).await?;
@@ -354,11 +422,17 @@ async fn list_files(State(s): St, p: P, Path(org): Path<String>) -> Response {
             "shadow": shadow.contains(&col(r, "path")),
         })).collect();
         files.sort_by_key(|f| col(f, "path"));
-        Ok(Json(json!({ "org": org, "projects": org_projects(s, &org).await, "files": files })).into_response())
+        // Whoever may list them manages them (an org's security managers, a
+        // personal space's owner, platform InfoSec).
+        Ok(Json(json!({ "org": org, "projects": org_projects(s, &org).await, "can_edit": true,
+            "personal": matches!(owner_of(s, &org).await, Some(Owner::Personal { .. })), "files": files })).into_response())
     }.await)
 }
 
 async fn get_file(State(s): St, p: P, Path(org): Path<String>, Query(q): Query<PathQ>) -> Response {
+    if let Some(id) = agent_key(&org) {
+        return both(crate::agent_space::security::file_view(s.as_ref(), &who(p), id, &q.path).await);
+    }
     both(async {
         let s = s.as_ref();
         allowed(s, &who(p), &org).await?;
@@ -389,6 +463,12 @@ async fn put_file(State(s): St, p: P, Path(org): Path<String>, Query(q): Query<P
         return err(StatusCode::BAD_REQUEST, "content: the file's YAML");
     };
     let shadow = b.get("shadow").and_then(|v| v.as_bool()).unwrap_or(false);
+    if let Some(id) = agent_key(&org) {
+        if shadow {
+            return err(StatusCode::BAD_REQUEST, ALWAYS_ON);
+        }
+        return both(crate::agent_space::security::put_view(s.as_ref(), &principal, id, &q.path, content).await);
+    }
     both(save_file(s.as_ref(), &principal, &org, &q.path, content, shadow, None).await)
 }
 
@@ -467,6 +547,9 @@ pub(crate) async fn save_file(s: &dyn StorageBackend, principal: &Principal, org
 
 async fn delete_file(State(s): St, p: P, Path(org): Path<String>, Query(q): Query<PathQ>) -> Response {
     let principal = who(p);
+    if let Some(id) = agent_key(&org) {
+        return both(crate::agent_space::security::delete_view(s.as_ref(), &principal, id, &q.path).await);
+    }
     both(remove_file(s.as_ref(), &principal, &org, &q.path, None).await)
 }
 
@@ -505,6 +588,9 @@ pub(crate) async fn remove_file(s: &dyn StorageBackend, principal: &Principal, o
 
 /// `POST /security/orgs/{org}/validate` — check drafts; nothing is saved.
 async fn validate(State(s): St, p: P, Path(org): Path<String>, Json(b): Json<Value>) -> Response {
+    if let Some(id) = agent_key(&org) {
+        return both(crate::agent_space::security::validate_view(s.as_ref(), &who(p), id, &b).await);
+    }
     both(async {
         let s = s.as_ref();
         allowed(s, &who(p), &org).await?;
@@ -527,6 +613,9 @@ async fn validate(State(s): St, p: P, Path(org): Path<String>, Json(b): Json<Val
 
 /// `PUT /security/orgs/{org}/files/enforced` — which files are enforced.
 async fn set_enforced(State(s): St, p: P, Path(org): Path<String>, Json(b): Json<Value>) -> Response {
+    if agent_key(&org).is_some() {
+        return err(StatusCode::BAD_REQUEST, ALWAYS_ON);
+    }
     let principal = who(p);
     both(enforce(s.as_ref(), &principal, &org, &b, None).await)
 }
@@ -594,6 +683,9 @@ pub(crate) async fn enforce(s: &dyn StorageBackend, principal: &Principal, org: 
 /// refusals logged as `policy:shadow`, never enforced. Switching it on is
 /// `files/enforced` (and needs the second approver where the org has one).
 async fn set_shadow(State(s): St, p: P, Path(org): Path<String>, Json(b): Json<Value>) -> Response {
+    if agent_key(&org).is_some() {
+        return err(StatusCode::BAD_REQUEST, ALWAYS_ON);
+    }
     both(async {
         let principal = who(p);
         let s = s.as_ref();
@@ -631,4 +723,91 @@ async fn set_shadow(State(s): St, p: P, Path(org): Path<String>, Json(b): Json<V
         changed().await;
         Ok(Json(json!({ "org": org, "path": path, "shadow": on })).into_response())
     }.await)
+}
+
+// ── A personal space renamed ─────────────────────────────────────────────────
+
+/// A file's `applies_to.projects` with each moved project renamed: `Some(text)`
+/// when anything changed. Only that list is rewritten (other text, such as a
+/// rule's reason, is the author's).
+pub fn rename_projects_in(content: &str, moves: &[(String, String)]) -> Option<String> {
+    let mut doc: serde_yaml::Value = serde_yaml::from_str(content).ok()?;
+    let list = doc.get_mut("applies_to")?.get_mut("projects")?.as_sequence_mut()?;
+    let mut changed = false;
+    for p in list.iter_mut() {
+        if let Some(to) = p.as_str().and_then(|n| moves.iter().find(|(f, _)| f == n)).map(|(_, t)| t.clone()) {
+            *p = serde_yaml::Value::String(to);
+            changed = true;
+        }
+    }
+    if changed { serde_yaml::to_string(&doc).ok() } else { None }
+}
+
+/// A personal space renamed (its owner's handle changed): its files, switches,
+/// shadow marks and history move from key `from` to `to`, and each file's
+/// `applies_to.projects` follows the projects that moved with it (`moves`).
+/// Run before the profile itself is renamed (the owner is checked on `from`).
+pub async fn move_owner(s: &dyn StorageBackend, principal: &Principal, from: &str, to: &str, moves: &[(String, String)], dry_run: bool) -> Result<Value, String> {
+    if !matches!(owner_of(s, from).await, Some(Owner::Personal { .. })) {
+        return Err(format!("{from:?} is not a personal space"));
+    }
+    if may_manage(s, principal, from).await.is_err() {
+        return Err(format!("only {from}'s owner moves its rules"));
+    }
+    if owner_of(s, to).await.is_some() || !files_of(s, to).await.is_empty() {
+        return Err(format!("{to:?} already holds policy files"));
+    }
+    let files = files_of(s, from).await;
+    let rewritten: Vec<(String, String)> = files.iter()
+        .filter_map(|r| rename_projects_in(&col(r, "content"), moves).map(|c| (col(r, "path"), c))).collect();
+    let report = json!({ "from": from, "to": to, "files": files.len(), "rewritten": rewritten.iter().map(|(p, _)| p).collect::<Vec<_>>(), "dry_run": dry_run });
+    if dry_run || files.is_empty() && query_platform_table(s, HISTORY, Some(format!("org = {}", sql_quote(from))), 1).await.unwrap_or_default().is_empty() {
+        return Ok(report);
+    }
+    let db = db(s).await?;
+    let mut values = Map::new();
+    values.insert("org".into(), json!(to));
+    let filter = format!("org = {}", sql_quote(from));
+    for t in [FILES, OFF, SHADOW, HISTORY] {
+        db.update(t, &filter, &values).await?;
+    }
+    let by = principal.id().to_string();
+    for (path, content) in &rewritten {
+        let Some(r) = files.iter().find(|r| &col(r, "path") == path) else { continue };
+        let mut v = Map::new();
+        v.insert("content".into(), json!(content));
+        v.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+        db.update(FILES, &format!("org = {} AND path = {}", sql_quote(to), sql_quote(path)), &v).await?;
+        note(db.as_ref(), to, path, &col(r, "commit"), "move", &col(r, "kind"), content, &by).await?;
+    }
+    flowr_policy::audit::event(principal, "policy:move", "PolicyFile", from, None, None, None, Some(&format!("{from} renamed {to}: {} files", files.len())));
+    changed().await;
+    info!(%from, %to, files = files.len(), "personal space's policy files moved");
+    Ok(report)
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn agent_keys_name_an_agent() {
+        assert_eq!(agent_key("agent:agent_x_demo_ops"), Some("agent_x_demo_ops"));
+        assert_eq!(agent_key("agent:"), None);
+        assert_eq!(agent_key("acme"), None);
+    }
+
+    #[test]
+    fn a_rename_follows_moved_projects_only() {
+        let y = "kind: a3t/policy\nname: no-deletes\napplies_to:\n  projects: [old-demo, old-web, other]\nrules:\n- cannot: [flows.delete]\n  reason: old-demo keeps its flows\n";
+        let moves = vec![("old-demo".to_string(), "new-demo".to_string()), ("old-web".to_string(), "new-web".to_string())];
+        let out = rename_projects_in(y, &moves).expect("changed");
+        let v: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let ps: Vec<&str> = v["applies_to"]["projects"].as_sequence().unwrap().iter().filter_map(|p| p.as_str()).collect();
+        assert_eq!(ps, ["new-demo", "new-web", "other"]);
+        // The author's words stay as written.
+        assert_eq!(v["rules"][0]["reason"].as_str(), Some("old-demo keeps its flows"));
+        assert!(rename_projects_in("kind: a3t/policy\nname: x\napplies_to:\n  org: true\n", &moves).is_none());
+        assert!(rename_projects_in("kind: a3t/policy\nname: x\napplies_to:\n  projects: [other]\n", &moves).is_none());
+    }
 }

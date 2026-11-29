@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_base
-  version: 1.0.0
+  version: 1.0.1
+  title: Base flow
   metadata:
     description: >
       The A3T base (UX ST-1). Every flow in the a3t and system namespaces declares

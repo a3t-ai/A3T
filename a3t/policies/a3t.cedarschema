@@ -83,7 +83,9 @@ entity Tool { destructive?: Bool, name?: String, operation?: String, object_type
 
 // A registry resource (LLM, MCP, cedar policy, …). `type` mirrors the
 // resource's `type_ref`; the SoD guardrail gates writes to `type == "cedar"`.
-entity Resource { type?: String };
+// `own_project` is resolved by the choke point: the resource is in a personal
+// project the acting person owns (their own space, where no one else's rules apply).
+entity Resource { type?: String, own_project?: Bool };
 
 // A persisted chat conversation. `owner` is the principal id that created it and
 // `is_owner` is resolved by the choke point (the endpoint knows who is asking), so

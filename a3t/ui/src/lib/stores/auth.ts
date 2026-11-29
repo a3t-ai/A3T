@@ -140,6 +140,15 @@ export function ssoStartUrl(orgOrEmail: string): string {
   return `${API_BASE}/auth/sso/start?${q}`;
 }
 
+/// Google, GitHub or LinkedIn: anyone may sign in this way, and the first time
+/// is the sign-up (FlowR's `/auth/sso/start?provider=`).
+export type Social = 'google' | 'github' | 'linkedin';
+export function socialStartUrl(provider: Social): string {
+  const q = new URLSearchParams({ provider });
+  if (typeof window !== 'undefined') q.set('return', window.location.origin);
+  return `${API_BASE}/auth/sso/start?${q}`;
+}
+
 /// Back from the organisation's sign-in: turn `#sso=…` into the session.
 /// `null` when this page load isn't a return from it.
 export function completeSso(): { ok: boolean; error?: string } | null {
@@ -202,6 +211,7 @@ export function signOut() {
 function clearLocal() {
   sessionStore.set(null);
   orgSecurity.set([]);
+  ownSpaces.set([]);
   api.clearTokens();
   if (typeof window !== 'undefined') {
     localStorage.removeItem(STORAGE_KEY);
@@ -348,10 +358,13 @@ import { getMenusForRole } from '$lib/core/auth/menu';
 /// The orgs whose security you look after (admin or securityadmin there): they
 /// open Security for those orgs. Set when the projects and orgs load.
 export const orgSecurity = writable<string[]>([]);
+/// The personal projects you own: Security shows their policies, which you may
+/// change (their rules apply to that project only). Set when the projects load.
+export const ownSpaces = writable<string[]>([]);
 
 /** Reactive store: sidebar menu groups filtered for the current user's role */
-export const menuGroups = derived([userRole, orgSecurity], ([$role, $orgs]) =>
-  $role ? getMenusForRole($role, $orgs.length > 0) : []
+export const menuGroups = derived([userRole, orgSecurity, ownSpaces], ([$role, $orgs, $own]) =>
+  $role ? getMenusForRole($role, $orgs.length > 0 || $own.length > 0) : []
 );
 
 /// SuperAdmin or SecurityAdmin: who may see Security and the Decision log (the
@@ -364,5 +377,5 @@ export function isInfosec(): boolean {
 /// Who opens Security: InfoSec (every org), or an org's admin or security admin
 /// (their orgs only).
 export function opensSecurity(): boolean {
-  return isInfosec() || get(orgSecurity).length > 0;
+  return isInfosec() || get(orgSecurity).length > 0 || get(ownSpaces).length > 0;
 }

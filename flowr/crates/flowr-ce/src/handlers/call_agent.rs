@@ -377,6 +377,36 @@ conversation: if a tool you were once refused no longer says declined, the user 
 has re-enabled it, so just call it. Never tell the user a tool is still blocked \
 on the strength of an older message.";
 
+    /// The org, project and recent work of the user (user_context.rs settled the
+    /// org from the project), one line each. Context for "my project", "the
+    /// trigger I was on": it grants nothing, every tool call is checked as usual.
+    fn where_the_user_is(ui: &serde_json::Map<String, Value>) -> String {
+        let s = |v: Option<&Value>, k: &str| v.and_then(|x| x.get(k)).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(String::from);
+        let mut lines = Vec::new();
+        let org = ui.get("org");
+        let project = ui.get("project").and_then(|v| v.as_str()).map(str::trim).filter(|p| !p.is_empty());
+        match (s(org, "handle"), org.and_then(|o| o.get("personal")).and_then(|v| v.as_bool()).unwrap_or(false)) {
+            (Some(h), _) if org.and_then(|o| o.get("selected_only")).is_some() => lines.push(format!("- Organisation: `{h}` (selected; no project chosen)")),
+            (Some(h), _) => lines.push(format!("- Organisation: `{h}`")),
+            (None, true) => lines.push("- Organisation: none (a personal project)".to_string()),
+            _ => {}
+        }
+        match project {
+            Some(p) if ui.get("project_unknown").is_some() => lines.push(format!("- Project: `{p}` (not a project A3T knows; treat it as a namespace name)")),
+            Some(p) => lines.push(format!("- Project: `{p}` (use it when a tool needs a project or namespace and the user names none)")),
+            None if !lines.is_empty() || ui.contains_key("recent") => lines.push("- Project: all projects (none selected)".to_string()),
+            None => {}
+        }
+        let recent: Vec<String> = ui.get("recent").and_then(|r| r.as_array()).map(|r| r.iter().filter_map(|e| {
+            let (k, n) = (s(Some(e), "kind")?, s(Some(e), "name")?);
+            Some(match s(Some(e), "app") { Some(a) => format!("{k} `{n}` ({a})"), None => format!("{k} `{n}`") })
+        }).take(crate::user_context::RECENT_MAX).collect()).unwrap_or_default();
+        if !recent.is_empty() {
+            lines.push(format!("- Recently worked on, newest first: {}", recent.join("; ")));
+        }
+        lines.join("\n")
+    }
+
     fn prompt_with_ui_context(config: &AgentConfig) -> String {
         let base = format!("{}{}\n\n{}", config.config.system_prompt, Self::PERMISSION_NOTE, crate::prompt_guard::SYSTEM_NOTE);
         let Some(ui) = config.ui_context.as_ref().and_then(|v| v.as_object()) else {
@@ -395,14 +425,22 @@ on the strength of an older message.";
         if let Some(app) = ui.get("app").and_then(|v| v.as_str()).filter(|a| !a.trim().is_empty()) {
             bits.push(format!("in the {app} app"));
         }
-        if bits.is_empty() { return base; }
-        let mut out = format!(
-            "{base}\n\n## What the user is looking at\n\
-             The console is currently showing {}. When the user says \"this\", \
-             \"here\" or names no target, assume they mean that. Read it before \
-             changing it.",
-            bits.join(", viewing ")
-        );
+        let place = Self::where_the_user_is(ui);
+        if bits.is_empty() && place.is_empty() { return base; }
+        let mut out = format!("{base}\n\n## What the user is looking at");
+        if !place.is_empty() {
+            out.push('\n');
+            out.push_str(&place);
+        }
+        if !bits.is_empty() {
+            out.push_str(&format!(
+                "\nThe {} is currently showing {}. When the user says \"this\", \
+                 \"here\" or names no target, assume they mean that. Read it before \
+                 changing it.",
+                if ui.get("client").and_then(|v| v.as_str()) == Some("vscode") { "editor" } else { "console" },
+                bits.join(", viewing ")
+            ));
+        }
 
         // A designer's AI tab: the document on screen IS the subject, and changes
         // go back to the editor as proposals — the user saves, not the agent.
@@ -574,6 +612,12 @@ impl TaskHandler for AgentHandler {
             role_ceiling.as_deref(),
         );
 
+        // What the user is working on (org from the project, recent items from
+        // their other sessions), remembered with each chat message: user_context.rs.
+        if let Some(ui) = config.ui_context.as_mut().filter(|u| u.is_object()) {
+            crate::user_context::settle(storage.clone(), ctx.principal.id(), ui).await;
+        }
+
         let mut state = AgentState::new(&config);
 
         // Sync state to context for extension visibility
@@ -699,14 +743,35 @@ impl TaskHandler for AgentHandler {
         // ── Phase 4: PROCEDURAL CHECK ──────────────────────
         // A procedure whose pattern matches the message well enough answers without
         // the LLM — only when PROCEDURAL reads are on (F4, off by default).
+        // A procedure that names a flow runs it: the flow answers, and the LLM is
+        // only the exception path — when the flow fails it takes the turn, told
+        // which procedure did not work and why.
         if config.config.memory_config.procedural_read() {
-            if let Some(answer) = recalled.as_ref().and_then(|r| r.procedure_answer()) {
+            if let Some((fns, fname)) = recalled.as_ref().and_then(|r| r.procedure_flow()) {
+                let input = json!({ "message": config.message, "session_id": config.session_id });
+                match execute_tool_flow(&storage, &fns, &fname, input, ctx).await {
+                    Ok(out) => {
+                        state.procedural_hit = true;
+                        state.agent_response = Some(procedure_reply(&out));
+                    }
+                    Err(e) => {
+                        warn!(flow = %format!("{fns}/{fname}"), error = %e, "procedure flow failed; the LLM takes the turn");
+                        state.system_prompt.push_str(&format!(
+                            "\n\n## A procedure did not work\nThe usual procedure for this request (flow {fns}/{fname}) failed: {e}\nHandle the request yourself, and say in one short sentence that the usual procedure could not finish."));
+                    }
+                }
+            } else if let Some(answer) = recalled.as_ref().and_then(|r| r.procedure_answer()) {
                 state.procedural_hit = true;
                 state.agent_response = Some(answer);
             }
         }
         if state.procedural_hit {
             debug!("procedural hit — skipping reasoning loop");
+            // No model streams this answer: send it to an attached chat stream
+            // as one piece, as the model's tokens would be.
+            if let Some(answer) = &state.agent_response {
+                crate::token_stream::publish(&config.session_id, "token", answer.clone());
+            }
         }
 
         if !state.procedural_hit {
@@ -1014,7 +1079,7 @@ impl TaskHandler for AgentHandler {
                                     // without discovery having listed them).
                                     let mcp_resource = tool_server.get(tool_name).map(|s| s.as_str())
                                         .or_else(|| config.config.mcp_servers.first().map(|s| s.as_str()))
-                                        .unwrap_or("agent-flows");
+                                        .unwrap_or("a3t/mcp_a3t_agent_flows");
                                     // E2 #3: build the agent's template ceiling from its
                                     // config — exposedTools = the tools it declares, enabledTools
                                     // = the instance-enabled subset. Threaded to site A so the
@@ -2025,6 +2090,11 @@ async fn resolve_agent_mcp_url(
         if let Ok(r) = storage.resources().get(ns, name).await.map(|r| r.in_environment()) {
             let url = r.config.get("url").or_else(|| r.config.get("endpoint")).and_then(|v| v.as_str());
             return Ok(match url {
+                // Streamable HTTP (a public MCP server): its one endpoint, as given.
+                Some(u) if !u.is_empty() && flowr_mcp_core::streamable::wants(&r.config) => {
+                    flowr_mcp_core::streamable::mark(u);
+                    u.to_string()
+                }
                 Some(u) if !u.is_empty() => flowr_mcp_core::mcp_message_url(u),
                 _ => "http://localhost:3002/message".to_string(),
             });
@@ -2356,23 +2426,28 @@ async fn call_mcp_tool(
         }
     });
 
-    let mut req = flowr_mcp_core::with_adb_auth(client.post(&server_url), &server_url)
-        .header("Content-Type", "application/json");
     // ID-4: the call names the agent and the person it acts for, signed.
-    if let Some((agent, person)) = crate::agent_token::of_principal(caller) {
-        match crate::agent_token::mint(&agent, person.as_deref(), project, &server_url) {
-            Ok(t) => req = req.header(crate::agent_token::HEADER, t),
-            Err(e) => warn!(error = %e, "agent identity token not made"),
-        }
-    }
-    let resp = req
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("MCP HTTP error: {}", e))?;
-
-    let resp_json: Value = resp.json().await
-        .map_err(|e| format!("MCP JSON error: {}", e))?;
+    let token = match crate::agent_token::of_principal(caller) {
+        Some((agent, person)) => match crate::agent_token::mint(&agent, person.as_deref(), project, &server_url) {
+            Ok(t) => Some(t),
+            Err(e) => { warn!(error = %e, "agent identity token not made"); None }
+        },
+        None => None,
+    };
+    let resp_json: Value = if flowr_mcp_core::streamable::is_streamable(&server_url) {
+        flowr_mcp_core::streamable::request(client, &server_url, "tools/call", payload["params"].clone(),
+            &|r| match &token { Some(t) => r.header(crate::agent_token::HEADER, t), None => r }).await?
+    } else {
+        let mut req = flowr_mcp_core::with_adb_auth(client.post(&server_url), &server_url)
+            .header("Content-Type", "application/json");
+        if let Some(t) = &token { req = req.header(crate::agent_token::HEADER, t); }
+        let resp = req
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("MCP HTTP error: {}", e))?;
+        resp.json().await.map_err(|e| format!("MCP JSON error: {}", e))?
+    };
 
     // Extract result from JSON-RPC response
     if let Some(result) = resp_json.get("result") {
@@ -2422,22 +2497,23 @@ async fn list_mcp_tools(
 
     let payload = json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1});
 
-    let mut req = flowr_mcp_core::with_adb_auth(client.post(&server_url), &server_url)
-        .header("Content-Type", "application/json");
     // ID-4: a server may show an agent only the tools it allows it.
-    if let Some((agent, person)) = crate::agent_token::of_principal(caller) {
-        if let Ok(t) = crate::agent_token::mint(&agent, person.as_deref(), project, &server_url) {
-            req = req.header(crate::agent_token::HEADER, t);
-        }
-    }
-    let resp = req
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("MCP tools/list HTTP error: {}", e))?;
-
-    let resp_json: Value = resp.json().await
-        .map_err(|e| format!("MCP tools/list JSON error: {}", e))?;
+    let token = crate::agent_token::of_principal(caller)
+        .and_then(|(agent, person)| crate::agent_token::mint(&agent, person.as_deref(), project, &server_url).ok());
+    let resp_json: Value = if flowr_mcp_core::streamable::is_streamable(&server_url) {
+        flowr_mcp_core::streamable::request(client, &server_url, "tools/list", json!({}),
+            &|r| match &token { Some(t) => r.header(crate::agent_token::HEADER, t), None => r }).await?
+    } else {
+        let mut req = flowr_mcp_core::with_adb_auth(client.post(&server_url), &server_url)
+            .header("Content-Type", "application/json");
+        if let Some(t) = &token { req = req.header(crate::agent_token::HEADER, t); }
+        let resp = req
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("MCP tools/list HTTP error: {}", e))?;
+        resp.json().await.map_err(|e| format!("MCP tools/list JSON error: {}", e))?
+    };
 
     let tools = resp_json.get("result")
         .and_then(|r| r.get("tools"))
@@ -2445,6 +2521,20 @@ async fn list_mcp_tools(
         .cloned()
         .unwrap_or_default();
     Ok(tools)
+}
+
+/// What a procedure flow's output says to the person: its `answer`, `reply`,
+/// `content` or `message`, else the output itself.
+fn procedure_reply(out: &Value) -> String {
+    for k in ["answer", "reply", "content", "message"] {
+        if let Some(t) = out.get(k).and_then(|v| v.as_str()).filter(|t| !t.trim().is_empty()) {
+            return t.to_string();
+        }
+    }
+    match out {
+        Value::String(t) => t.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    }
 }
 
 /// Execute a tool as a nested workflow
@@ -2595,6 +2685,30 @@ mod tests {
         assert!(p.contains("flow `a3t-test/st1-fault`, viewing in the Studio app"), "{p}");
         assert!(p.contains("### Its contents (saved)") && p.contains("- fail: {}"), "{p}");
         assert!(!p.contains("NOT saved"), "{p}");
+    }
+
+    #[test]
+    fn ui_context_names_org_project_and_recent_work() {
+        let p = AgentState::prompt_with_ui_context(&cfg_with_ui(Some(json!({
+            "app": "Agents", "kind": "agent", "name": "acme-p1/agent_refunds",
+            "org": { "handle": "acme" }, "project": "acme-p1",
+            "recent": [ { "kind": "trigger", "name": "acme-p1/orders-hook", "app": "Triggers" },
+                        { "kind": "canvas", "name": "acme-p1/refunds" } ],
+        }))));
+        assert!(p.contains("- Organisation: `acme`"), "{p}");
+        assert!(p.contains("- Project: `acme-p1`"), "{p}");
+        assert!(p.contains("trigger `acme-p1/orders-hook` (Triggers); canvas `acme-p1/refunds`"), "{p}");
+        assert!(p.contains("The console is currently showing agent `acme-p1/agent_refunds`"), "{p}");
+    }
+
+    #[test]
+    fn ui_context_without_an_item_still_says_where() {
+        let p = AgentState::prompt_with_ui_context(&cfg_with_ui(Some(json!({
+            "org": { "handle": "acme", "selected_only": true }, "recent": [],
+        }))));
+        assert!(p.contains("- Organisation: `acme` (selected; no project chosen)"), "{p}");
+        assert!(p.contains("- Project: all projects"), "{p}");
+        assert!(!p.contains("currently showing"), "{p}");
     }
 
     #[test]

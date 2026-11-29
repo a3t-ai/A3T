@@ -29,7 +29,7 @@ const id = `agt-hooks-${run}`;
 
 // Hook flows. One log flow, shared by the observing phases: a row per call.
 const flow = (name, body) => `document:\n  dsl: '1.0.3'\n  namespace: default\n  name: ${name}\n  version: '1.0.0'\ndo:\n${body}`;
-const logRow = `  - log:\n      call: lancedb\n      with:\n        operation: insert\n        table: zz_hook_log\n        records:\n          - id: '\${ .phase + "-" + ((now * 1000000) | floor | tostring) }'\n            agent_id: '\${ .agent_id }'\n            phase: '\${ .phase }'\n            what: '\${ (.tool // .outcome // .iteration // "") | tostring }'\n        _resource: a3t/a3t-platform-db\n`;
+const logRow = `  - log:\n      call: lancedb\n      with:\n        operation: insert\n        table: zz_hook_log\n        records:\n          - id: '\${ .phase + "-" + ((now * 1000000) | floor | tostring) }'\n            agent_id: '\${ .agent_id }'\n            phase: '\${ .phase }'\n            what: '\${ (.tool // .outcome // .iteration // "") | tostring }'\n        _resource: a3t/db_a3t_platform\n`;
 const FLOWS = {
   flow_default_hook_start: flow('flow_default_hook_start',
     `  - decide:\n      switch:\n        - no: { when: '\${ (.message // "") | test("forbidden") }', then: refuse }\n        - rewrite: { when: '\${ (.message // "") | test("^REWRITE") }', then: rewrite }\n        - default: { then: keep }\n  - keep:\n      set: { message: '\${ .message }' }\n      then: end\n  - rewrite:\n      set: { message: 'Reply with exactly the word HOOKED and nothing else.' }\n      then: end\n  - refuse:\n      set: { refuse: 'forbidden words' }\n      then: end\n`),
@@ -54,8 +54,8 @@ const hooks = {
 };
 let t = await tool('agent_a3t_agents', 'tool_a3t_agent_create', { org_id: 'org-default', id, name: id, project: 'default',
   from: { kind: 'template', id: 'tmpl_a3t_agent' }, agent_mode: 'persistent',
-  values: { system_prompt: 'You are a test agent. Answer in one short sentence.', llm_resource: 'a3t/claude-cli-max', mcp_servers: ['a3t/agent-flows'], target: 'a3t/tmpl_a3t_agent', hooks },
-  resource_bindings: { llm: 'a3t/claude-cli-max' } });
+  values: { system_prompt: 'You are a test agent. Answer in one short sentence.', llm_resource: 'a3t/llm_a3t_claude_cli_max', mcp_servers: ['a3t/mcp_a3t_agent_flows'], target: 'a3t/tmpl_a3t_agent', hooks },
+  resource_bindings: { llm: 'a3t/llm_a3t_claude_cli_max' } });
 check(`agent ${id} with hooks at ${Object.keys(hooks).join(', ')}`, t.status === 200 && !!t.body?.output?.key?.key, JSON.stringify(t.body).slice(0, 300));
 const KEY = t.body?.output?.key?.key;
 const chat = async (message, session) => {
@@ -64,7 +64,7 @@ const chat = async (message, session) => {
   return { status: r.status, text, reply: [...text.matchAll(/"delta":"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)).join('') };
 };
 const logs = async () => { const q = await mcp('execute_flow', { namespace: 'default', name: 'flow_default_hook_q', input: { id } }); try { return JSON.parse(q.text.slice(q.text.indexOf('Output:') + 8)); } catch { return []; } };
-await mcp('create_flow', { yaml: flow('flow_default_hook_q', `  - q:\n      call: lancedb\n      with: { operation: query, table: zz_hook_log, filter: '\${ "agent_id = ''" + .id + "''" }', limit: 500, _resource: a3t/a3t-platform-db }\n`) });
+await mcp('create_flow', { yaml: flow('flow_default_hook_q', `  - q:\n      call: lancedb\n      with: { operation: query, table: zz_hook_log, filter: '\${ "agent_id = ''" + .id + "''" }', limit: 500, _resource: a3t/db_a3t_platform }\n`) });
 
 let c = await chat('Say hello.', 'a');
 check('before_llm: add_to_prompt reached the model (ends with ZEBRA)', c.status === 200 && /zebra\W*$/i.test(c.reply.trim()), c.reply || c.text.slice(0, 200));

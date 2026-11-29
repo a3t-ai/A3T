@@ -1433,7 +1433,7 @@ pub fn start_host_heartbeat(storage: Arc<dyn StorageBackend>) {
                     tracing::debug!(error = %e, "host heartbeat not written");
                 }
             } else {
-                let db = crate::platform_db::open_platform_db(storage.as_ref(), Some(crate::handlers::call_lancedb::PLATFORM_DB_RESOURCE), crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+                let db = crate::platform_db::open_platform_db(storage.as_ref(), Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
                 let schema: serde_json::Map<String, Value> = ["host", "at", "metrics"].iter().map(|c| (c.to_string(), json!("string"))).collect();
                 let _ = db.create_table(HOSTS_TABLE, Some(&schema), "create_if_not_exists").await;
                 let row = json!({ "host": host, "at": at, "metrics": metrics });

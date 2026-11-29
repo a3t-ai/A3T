@@ -66,13 +66,13 @@ AGENTS = [
      "tools": crud("flow_a3t_knowledge", "knowledge", ["ingest", "lookup", "entities", "relations", "neighbors", "predict_head", "predict_tail", "score", "stats", "train", "from_semantic"], True)},
     {"id": "agent_a3t_assistant", "name": "agent_a3t_assistant", "template": "tmpl_a3t_agent",
      "prompt": "You are the A3T assistant in the A3T console. Help people build, run and govern agents. Answer from the platform docs you are given; use your tools to read the real state; when the docs don't cover something, say so.",
-     "tools": {}, "mcp": ["a3t/agent-flows"], "temperature": 0.4},
+     "tools": {}, "mcp": ["a3t/mcp_a3t_agent_flows"], "temperature": 0.4},
 ]
 
 specs = []
 for a in AGENTS:
     values = {"system_prompt": a["prompt"], "temperature": a.get("temperature", 0),
-              "target": "a3t/tmpl_a3t_agent", "llm_resource": "a3t/claude-cli-max"}
+              "target": "a3t/tmpl_a3t_agent", "llm_resource": "a3t/llm_a3t_claude_cli_max"}
     if a["tools"]: values["tool_flows"] = a["tools"]
     if "mcp" in a: values["mcp_servers"] = a["mcp"]
     else: values["mcp_servers"] = []
@@ -137,7 +137,7 @@ do:
                         table: agent_configs
                         filter: '${{ "id = ''" + $context._cur.id + "''" }}'
                         limit: 1
-                        _resource: a3t/a3t-platform-db
+                        _resource: a3t/db_a3t_platform
                       export:
                         as: '${{ $context + {{_row: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)}} }}'
                   - make:
@@ -172,7 +172,7 @@ do:
                           resource_bindings: '${{ {{llm: $context._cur.values.llm_resource}} | tojson }}'
                           namespace: '${{ $context._cur.project }}'
                           updated_at: '${{ $context._now }}'
-                        _resource: a3t/a3t-platform-db
+                        _resource: a3t/db_a3t_platform
                       export:
                         as: '${{ $context + {{updated: ($context.updated + [$context._cur.id])}} }}'
                   - inherit:

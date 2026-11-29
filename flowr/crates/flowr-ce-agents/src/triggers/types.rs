@@ -28,6 +28,9 @@ pub struct Trigger {
     /// Optional description
     #[serde(default)]
     pub description: Option<String>,
+    /// What people read (a3t/NAMING.md); the id and name are `trg_<namespace>_<function>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// AC-12: the environment this trigger belongs to; it fires only in processes serving
     /// it (`A3T_ENVIRONMENT`, default `prod`). `None`: every environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]

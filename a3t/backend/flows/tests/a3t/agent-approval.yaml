@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t-test
   name: a3t-test-agent-approval
-  version: 1.0.0
+  version: 1.0.1
   metadata:
     description: >
       Agent fine mode and a durable approval (L1, L33). An agent whose
@@ -30,7 +30,7 @@ do:
       config:
         llm_resource: ${ .llm_resource // "default/Austra" }
         mcp_servers:
-        - a3t/agent-flows
+        - a3t/mcp_a3t_agent_flows
         enabled_tools: []
         owner: ${ $context._principal.user }
         max_iterations: 4

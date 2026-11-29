@@ -1431,8 +1431,21 @@ pub async fn dispatch_tool_call(
         "list_resources" => list_resources(storage, principal, &args).await,
         "get_resource" => get_resource(storage, &args).await,
         "list_mcp_tools" => list_mcp_tools(storage, &args).await,
-        "create_resource" => create_resource(storage, &args).await,
-        "delete_resource" => delete_resource(storage, &args).await,
+        "create_resource" => {
+            let a = args.clone();
+            if a.get("type_ref").or_else(|| a.get("type")).and_then(|v| v.as_str()) == Some("cedar") {
+                if let Err(why) = policy_write(principal, flowr_policy::actions::resource_create(), &a).await { return CallToolResult::error(why); }
+            }
+            create_resource(storage, &args).await
+        }
+        "delete_resource" => {
+            let a = args.clone();
+            let (ns, n) = (a.get("namespace").and_then(|v| v.as_str()).unwrap_or("default"), a.get("name").and_then(|v| v.as_str()).unwrap_or_default());
+            if storage.resources().get(ns, n).await.is_ok_and(|r| r.type_ref == "cedar") {
+                if let Err(why) = policy_write(principal, flowr_policy::actions::resource_delete(), &a).await { return CallToolResult::error(why); }
+            }
+            delete_resource(storage, &args).await
+        }
         "list_resource_types" => list_resource_types(storage, &args).await,
 
         // Triggers
@@ -1638,7 +1651,7 @@ async fn get_task_type(args: &Value) -> CallToolResult {
             "memory_types": ["WORKING", "EPISODIC", "PROCEDURAL", "SEMANTIC", "TOOLS"],
             "examples": {
                 "resource": {
-                    "name": "agent-memory",
+                    "name": "db_a3t_adb",
                     "type": "adb",
                     "config": { "url": "http://adb:3000" }
                 },
@@ -1646,7 +1659,7 @@ async fn get_task_type(args: &Value) -> CallToolResult {
                     "recall-history": {
                         "call": "adb",
                         "with": {
-                            "_resource": "a3t/agent-memory",
+                            "_resource": "a3t/db_a3t_adb",
                             "query": "RECALL FROM EPISODIC WHERE user = {user} LIMIT 10",
                             "variables": { "user": "${ .user }" }
                         }
@@ -1737,7 +1750,7 @@ async fn get_task_type(args: &Value) -> CallToolResult {
                     "type": "agent",
                     "config": {
                         "llm": "claude-sonnet",
-                        "memory": "agent-memory",
+                        "memory": "a3t/db_a3t_adb",
                         "mcp_servers": [
                             { "url": "http://localhost:3001" }
                         ]
@@ -1813,7 +1826,8 @@ async fn list_flows(storage: &dyn StorageBackend, principal: &flowr_policy::Prin
                         "name": w.name,
                         "version": w.version,
                         "enabled": w.enabled,
-                        "step_count": w.step_count
+                        "step_count": w.step_count,
+                        "title": w.title
                     })
                 })
                 .collect();
@@ -2500,12 +2514,19 @@ pub fn with_adb_auth(req: reqwest::RequestBuilder, url: &str) -> reqwest::Reques
 }
 
 /// `tools/list` on a remote MCP server: the tool names, or why they couldn't be read.
-async fn remote_tool_names(url: &str) -> Result<Vec<String>, String> {
-    let endpoint = mcp_message_url(url);
+async fn remote_tool_names(url: &str, streamable: bool) -> Result<Vec<String>, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
+    if streamable {
+        let body = crate::streamable::request(&client, url, "tools/list", json!({}), &|r| r).await?;
+        if let Some(err) = body.get("error") { return Err(format!("{url}: {err}")); }
+        return Ok(body.pointer("/result/tools").and_then(|t| t.as_array())
+            .map(|tools| tools.iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from)).collect())
+            .unwrap_or_default());
+    }
+    let endpoint = mcp_message_url(url);
     let resp = with_adb_auth(client.post(&endpoint), &endpoint)
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
         .send()
@@ -2589,11 +2610,12 @@ async fn list_mcp_tools(storage: &dyn StorageBackend, args: &Value) -> CallToolR
         // list that reads as "this server has no tools".
         let server = format!("{}/{}", namespace, name);
         let transport = resource.config.get("transport").and_then(|v| v.as_str()).unwrap_or("remote");
-        match remote_tool_names(url).await {
+        let streamable = crate::streamable::wants(&resource.config);
+        match remote_tool_names(url, streamable).await {
             Ok(names) => CallToolResult::json(json!({
                 "server": server,
                 "transport": transport,
-                "endpoint": mcp_message_url(url),
+                "endpoint": if streamable { url.to_string() } else { mcp_message_url(url) },
                 "tools": names,
             })),
             Err(e) => CallToolResult::json(json!({
@@ -2804,10 +2826,60 @@ async fn get_trigger(storage: &dyn StorageBackend, args: &Value) -> CallToolResu
     }
 }
 
-async fn create_trigger(storage: &dyn StorageBackend, args: &Value) -> CallToolResult {
-    let trigger = args.clone();
+/// A Cedar policy is written only by InfoSec, or by the owner of a personal
+/// project in that project — the same rule (baseline/policies-are-infosecs) as
+/// the console's resource API, asked of the policy hook with the same facts.
+async fn policy_write(principal: &flowr_policy::Principal, action: flowr_policy::Action, args: &Value) -> Result<(), String> {
+    let ns = args.get("namespace").and_then(|v| v.as_str()).unwrap_or("default");
+    let name = args.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+    let own = flowr_policy::namespace::namespace_guard().owns_personal(principal, ns).await;
+    let req = flowr_policy::ExecutionRequest {
+        principal: principal.clone(),
+        action,
+        resource: flowr_policy::Resource::registry("cedar", name).with_attr("own_project", own),
+        context: Default::default(),
+        attributes: Default::default(),
+        params: json!({}),
+    };
+    match flowr_policy::policy_hook().check(&req).await.non_interactive() {
+        flowr_policy::PolicyDecision::Deny { reason, .. } => Err(format!("Not allowed: {reason}")),
+        _ => Ok(()),
+    }
+}
 
-    match storage.triggers().create(trigger).await {
+/// A trigger's id and name, `trg_<namespace>_<function>` (a3t/NAMING.md): a name
+/// that already has the prefix is kept; any other becomes the function part.
+pub fn trigger_id(namespace: &str, name: &str) -> String {
+    let slug = |v: &str| {
+        let mut o = String::new();
+        for c in v.to_lowercase().chars() {
+            if c.is_ascii_alphanumeric() { o.push(c) } else if !o.ends_with('_') { o.push('_') }
+        }
+        o.trim_matches('_').to_string()
+    };
+    let (ns, raw) = (slug(if namespace.is_empty() { "default" } else { namespace }), slug(name));
+    if raw.starts_with(&format!("trg_{ns}_")) { return raw; }
+    let f = raw.strip_prefix("trg_").unwrap_or(&raw);
+    format!("trg_{ns}_{}", if f.is_empty() { "trigger" } else { f })
+}
+
+async fn create_trigger(storage: &dyn StorageBackend, args: &Value) -> CallToolResult {
+    let mut trigger = args.clone();
+    // Its id is its name, trg_<namespace>_<function>; a name typed otherwise is kept
+    // as its display name.
+    let ns = trigger.get("namespace").and_then(|v| v.as_str()).unwrap_or("default").to_string();
+    let given = trigger.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let id = trigger_id(&ns, &given);
+    if let Some(o) = trigger.as_object_mut() {
+        if given != id && !given.is_empty() && o.get("display_name").is_none() {
+            o.insert("display_name".into(), json!(given));
+        }
+        o.insert("id".into(), json!(id));
+        o.insert("name".into(), json!(id));
+    }
+    let args = &trigger;
+
+    match storage.triggers().create(trigger.clone()).await {
         Ok(id) => {
             info!(trigger_id = %id, "Trigger created via MCP");
             CallToolResult::text(format!(
@@ -3088,6 +3160,15 @@ mod environment_mask_tests {
 
 #[cfg(test)]
 mod catalogue_coverage {
+
+    #[test]
+    fn trigger_ids_follow_the_convention() {
+        assert_eq!(super::trigger_id("ann-demo", "ticket"), "trg_ann_demo_ticket");
+        assert_eq!(super::trigger_id("ann-demo", "trg_ann_demo_ticket"), "trg_ann_demo_ticket");
+        assert_eq!(super::trigger_id("a3t", "Nightly Report!"), "trg_a3t_nightly_report");
+        assert_eq!(super::trigger_id("a3t", "trg_x"), "trg_a3t_x");
+    }
+
     /// Every built-in MCP tool belongs to a permission in the A3T catalogue, so a
     /// role or rule can grant or forbid it by name.
     #[test]

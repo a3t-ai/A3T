@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_early_access
-  version: 1.0.0
+  version: 1.0.1
+  title: Early access requests
   metadata:
     description: >
       Early-access requests. The login page's webhook (/webhook/a3t/early-access)
@@ -49,7 +50,7 @@ do:
             operation: query
             table: early_access_requests
             limit: 5000
-            _resource: a3t/a3t-platform-db
+            _resource: a3t/db_a3t_platform
       catch:
         do:
         - no-table:
@@ -93,7 +94,7 @@ do:
         email_verified: '${ ($context._args.email_verified // false) | tostring }'
         status: new
         created_at: '${ now | todateiso8601 }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - saved:
     set:
       ok: true

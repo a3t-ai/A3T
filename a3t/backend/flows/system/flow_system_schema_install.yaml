@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_schema_install
-  version: 1.3.0
+  version: 1.3.1
+  title: Install the platform tables
 metadata:
   a3t:
     extends: system/flow_system_base@1.0.0
@@ -21,7 +22,7 @@ do:
         settings: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-users:
     call: lancedb
     with:
@@ -40,7 +41,7 @@ do:
         last_login_at: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-sessions:
     call: lancedb
     with:
@@ -56,7 +57,7 @@ do:
         user_agent: string
         expires_at: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-api-keys:
     call: lancedb
     with:
@@ -73,7 +74,7 @@ do:
         last_used_at: string
         expires_at: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-invitations:
     call: lancedb
     with:
@@ -90,7 +91,7 @@ do:
         status: string
         expires_at: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-roles:
     call: lancedb
     with:
@@ -104,7 +105,7 @@ do:
         description: string
         is_system: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-permissions:
     call: lancedb
     with:
@@ -118,7 +119,7 @@ do:
         action: string
         scope: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-template-registry:
     call: lancedb
     with:
@@ -140,7 +141,7 @@ do:
         created_by: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-agent-configs:
     call: lancedb
     with:
@@ -161,7 +162,7 @@ do:
         created_by: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-agent-events:
     call: lancedb
     with:
@@ -174,7 +175,7 @@ do:
         event_type: string
         payload: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-resource-registry:
     call: lancedb
     with:
@@ -192,7 +193,7 @@ do:
         created_by: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-canvas-specs:
     call: lancedb
     with:
@@ -210,7 +211,7 @@ do:
         created_by: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-canvas-events:
     call: lancedb
     with:
@@ -223,7 +224,7 @@ do:
         event_type: string
         payload: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-audit-log:
     call: lancedb
     with:
@@ -240,7 +241,7 @@ do:
         details: string
         ip: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - create-settings:
     call: lancedb
     with:
@@ -254,7 +255,7 @@ do:
         value: string
         updated_by: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 # The A3T error log (UX ST-1, F5): one row per handled error, written only by
 # system/flow_system_error_handler. Append-only once ADB DB-13 lands.
 - create-errors:
@@ -278,7 +279,7 @@ do:
         run_id: string
         principal: string
         user_message: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 # One row per agent turn, written by the core agent (system/tmpl_system_agent_engine 2.1+).
 - create-agent-turns:
     call: lancedb
@@ -303,7 +304,7 @@ do:
         tool_hints: string
         degraded: string
         duration_ms: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 # The agents control plane (a3t/flow_a3t_agent_control): where each agent came from, and who it is shared with.
 - create-agent-relations:
     call: lancedb
@@ -321,7 +322,7 @@ do:
         created_by: string
         created_at: string
         updated_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 
 - create-agent-shares:
     call: lancedb
@@ -339,7 +340,7 @@ do:
         can_merge_back: string
         granted_by: string
         granted_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 
 - create-early-access:
     call: lancedb
@@ -357,7 +358,7 @@ do:
         email_verified: string
         status: string
         created_at: string
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - seed-default-org:
     call: lancedb
     with:
@@ -371,7 +372,7 @@ do:
         settings: '{}'
         created_at: '2026-04-21T00:00:00Z'
         updated_at: '2026-04-21T00:00:00Z'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - seed-superadmin:
     call: lancedb
     with:
@@ -389,7 +390,7 @@ do:
         last_login_at: ''
         created_at: '2026-04-21T00:00:00Z'
         updated_at: '2026-04-21T00:00:00Z'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - seed-roles:
     call: lancedb
     with:
@@ -420,7 +421,7 @@ do:
         description: Read-only access
         is_system: 'true'
         created_at: '2026-04-21T00:00:00Z'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - seed-permissions:
     call: lancedb
     with:
@@ -781,9 +782,9 @@ do:
         action: read
         scope: org
         created_at: '2026-04-21T00:00:00Z'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - verify-install:
     call: lancedb
     with:
       operation: list_tables
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform

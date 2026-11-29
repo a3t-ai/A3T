@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isInfosec } from '$lib/stores/auth';
   /// Keys — the tokens apps call this agent with. Every call to its data plane
   /// needs one (or a user's sign-in). A key reaches this agent only: POST /chat
   /// with a session of this agent, its stream and its webhook; it runs as the
@@ -13,6 +14,10 @@
   import { keepKey, peekKey, dropKey } from './keyOnce';
 
   let { agent, canEdit }: { agent: AgentRec; canEdit: boolean } = $props();
+  /// The project's writers, and SuperAdmin and SecurityAdmin for every agent's keys.
+  const infosec = isInfosec();
+  const canSee = $derived(canEdit || infosec);
+  const canKeys = $derived(canSee);
 
   /// A key just made (with the agent, or here), until its owner has saved it.
   let fresh = $state<{ name: string; key: string } | null>(null);
@@ -27,8 +32,8 @@
 
   async function load(id: string) {
     keys = null; err = '';
-    // Its keys are for whoever may change it (the server refuses anyone else).
-    if (!canEdit) return;
+    // Its keys: whoever may change it, and InfoSec (the server refuses anyone else).
+    if (!canSee) return;
     const r = await agentSpaceApi.keys(id);
     if (agent.id !== id) return;
     if (r.ok) keys = r.data?.keys ?? []; else err = r.error ?? 'Its keys could not be read.';
@@ -92,7 +97,7 @@
   <div class="card">
     <div class="card-head"><h3>Keys</h3><span>for apps that call it — every call needs a token</span></div>
     <p class="dim">A key calls <b>{agent.name}</b> only: <span class="mono">POST /chat</span> with <span class="mono">session_id "{agent.id}:&lt;conversation&gt;"</span>, its stream and its webhook. It runs as whoever made it — never more than the roles they had then, and only while they still reach project <span class="mono">{agent.namespace}</span> — and can't change the agent or reach anything else. It expires; rotate it before it does.</p>
-    {#if canEdit}
+    {#if canKeys}
       <div class="row">
         <input type="text" class="grow" bind:value={name} placeholder="What uses it, e.g. web-app or billing-service" />
         <select bind:value={days} aria-label="Expires after"><option value={30}>30 days</option><option value={90}>90 days</option><option value={180}>180 days</option><option value={365}>a year</option></select>
@@ -100,7 +105,7 @@
       </div>
     {:else}<p class="dim">Its keys are shown to, and made by, those who can change project <b class="mono">{agent.namespace}</b>.</p>{/if}
     {#if err}<p class="err">{err}</p>{/if}
-    {#if !canEdit}
+    {#if !canSee}
     {:else if !keys}<p class="dim">…</p>
     {:else if live.length}
       <table class="tbl">
@@ -116,7 +121,7 @@
                 {#if confirm === k.id}
                   <button class="btn2 danger" disabled={!!busy} onclick={() => revoke(k)}>{busy === k.id ? 'Revoking…' : 'Revoke it'}</button>
                   <button class="link" onclick={() => (confirm = '')}>Cancel</button>
-                {:else if canEdit}<button class="btn2" disabled={!!busy} onclick={() => rotate(k)} title="A new key now; this one keeps working for 24 hours">{busy === `rot:${k.id}` ? 'Rotating…' : 'Rotate'}</button>
+                {:else if canSee}{#if canKeys}<button class="btn2" disabled={!!busy} onclick={() => rotate(k)} title="A new key now; this one keeps working for 24 hours">{busy === `rot:${k.id}` ? 'Rotating…' : 'Rotate'}</button>{/if}
                   <button class="btn2" onclick={() => (confirm = k.id)}>Revoke</button>{/if}
               </td>
             </tr>

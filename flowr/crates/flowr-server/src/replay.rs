@@ -66,6 +66,27 @@ pub fn request_of(r: &Value) -> Option<ExecutionRequest> {
     Some(ExecutionRequest { principal, action, resource, context: Default::default(), attributes, params: Value::Null })
 }
 
+fn list(b: &Value, k: &str) -> Vec<String> {
+    b.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+fn drafts_of(b: &Value) -> Vec<(String, String)> {
+    b.get("files").and_then(|v| v.as_array()).map(|a| a.iter()
+        .map(|f| (s(f, "path"), s(f, "content"))).filter(|(p, _)| !p.is_empty()).collect()).unwrap_or_default()
+}
+
+/// The names agent `id`'s own policy goes by in the live set: its own, and in
+/// each agent that inherits it (`agents`: itself first, then the inheritors),
+/// broken or not.
+pub fn agent_policy_names(id: &str, agents: &[(String, String)]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::from([format!("agent-{id}"), format!("agent-{id}-broken")]);
+    for (a, _) in agents.iter().skip(1) {
+        out.insert(format!("agent-{a}-from-{id}"));
+        out.insert(format!("agent-{a}-from-{id}-broken"));
+    }
+    out
+}
+
 fn word(d: &PolicyDecision) -> &'static str {
     d.label()
 }
@@ -80,32 +101,73 @@ pub async fn replay_handler(
     let refuse = |code: StatusCode, msg: String| (code, Json(json!({ "error": msg }))).into_response();
     let Some(Extension(p)) = principal else { return refuse(StatusCode::UNAUTHORIZED, "Sign in first.".into()) };
     let st = storage.as_ref();
-    if let Err(r) = flowr_ce::org_policy::allowed(st, &p, &org).await {
-        return r;
-    }
     if !flowr_ce::decision_log::installed() {
         return refuse(StatusCode::NOT_IMPLEMENTED, "Replaying needs the durable decision log (ADB).".into());
     }
     let days = b.get("days").and_then(|v| v.as_u64()).unwrap_or(7).clamp(1, 30);
     let limit = b.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000).clamp(1, 10_000) as usize;
-    let list = |k: &str| -> Vec<String> { b.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
-    let drafts: Vec<(String, String)> = b.get("files").and_then(|v| v.as_array()).map(|a| a.iter()
-        .map(|f| (s(f, "path"), s(f, "content"))).filter(|(p, _)| !p.is_empty()).collect()).unwrap_or_default();
-
-    // The candidate: the org's files as they would be.
-    let (projects, files) = flowr_ce::org_policy::candidate(st, &org, &drafts, &list("removed"), &list("switch_on")).await;
-    let org_files: Vec<a3t_security::policy_files::OrgFile> = files.iter()
-        .map(|(path, content)| a3t_security::policy_files::OrgFile { path: path.clone(), content: content.clone() }).collect();
-    let set = match a3t_security::policy_files::compile_org_set(&org, &projects, &org_files) {
-        Ok(set) => set,
-        Err(errors) => return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": "the change doesn't compile", "errors": errors }))).into_response(),
-    };
+    let since = (chrono::Utc::now() - chrono::Duration::days(days as i64)).timestamp_millis() as u64;
+    let base = |orgs: Vec<String>| flowr_ce::decision_log::Query { orgs, since_ms: Some(since), limit: 500, ..Default::default() };
     let now_set = crate::collect_registry_cedar_policies(&storage).await;
-    let mine = format!("org.{org}.");
-    let mut cand_set: Vec<(String, String, String)> = now_set.iter()
-        .filter(|(_, n, _)| !n.starts_with(&mine) && !n.starts_with(&format!("{}{mine}", a3t_security::SHADOW_PREFIX)) && n != &format!("org-{org}-broken"))
-        .cloned().collect();
-    cand_set.extend(set.policies);
+
+    // The candidate set, and the decisions it is replayed against.
+    let (cand_set, queries) = if let Some(id) = flowr_ce::org_policy::agent_key(&org) {
+        // An agent's own file: the set with that file changed (for the agent and
+        // for every agent that inherits it), against those agents' decisions.
+        let scope = match flowr_ce::agent_space::security::replay_scope(st, &p, id).await {
+            Ok(sc) => sc,
+            Err(r) => return r,
+        };
+        let yaml = match flowr_ce::agent_space::security::draft_of(id, &b) {
+            Ok(Some(d)) => d,
+            Ok(None) => flowr_ce::agent_space::security::policy_of(st, id).await.map(|r| s(&r, "policy")),
+            Err(r) => return r,
+        };
+        let names = agent_policy_names(id, &scope.agents);
+        let mut cand: Vec<(String, String, String)> = now_set.iter().filter(|(_, n, _)| !names.contains(n)).cloned().collect();
+        if let Some(y) = yaml.filter(|y| !y.trim().is_empty()) {
+            for (i, (a, project)) in scope.agents.iter().enumerate() {
+                match a3t_security::policy_files::compile_agent_policy(project, a, &y) {
+                    Ok(c) => cand.push(("a3t".to_string(), if i == 0 { format!("agent-{a}") } else { format!("agent-{a}-from-{id}") }, c.cedar)),
+                    Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": "the change doesn't compile", "errors": [e] }))).into_response(),
+                }
+            }
+        }
+        let queries = scope.log_orgs.iter().flat_map(|o| scope.agents.iter().map(move |(a, _)| (o.clone(), a.clone())))
+            .map(|(o, a)| flowr_ce::decision_log::Query { agent: Some(a), ..base(vec![o]) }).collect::<Vec<_>>();
+        (cand, queries)
+    } else {
+        if let Err(r) = flowr_ce::org_policy::allowed(st, &p, &org).await {
+            return r;
+        }
+        // The candidate: the owner's files as they would be.
+        let (projects, files) = flowr_ce::org_policy::candidate(st, &org, &drafts_of(&b), &list(&b, "removed"), &list(&b, "switch_on")).await;
+        let org_files: Vec<a3t_security::policy_files::OrgFile> = files.iter()
+            .map(|(path, content)| a3t_security::policy_files::OrgFile { path: path.clone(), content: content.clone() }).collect();
+        let set = match a3t_security::policy_files::compile_org_set(&org, &projects, &org_files) {
+            Ok(set) => set,
+            Err(errors) => return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": "the change doesn't compile", "errors": errors }))).into_response(),
+        };
+        let mine = format!("org.{org}.");
+        let mut cand: Vec<(String, String, String)> = now_set.iter()
+            .filter(|(_, n, _)| !n.starts_with(&mine) && !n.starts_with(&format!("{}{mine}", a3t_security::SHADOW_PREFIX)) && n != &format!("org-{org}-broken"))
+            .cloned().collect();
+        cand.extend(set.policies);
+        let queries = match flowr_ce::org_policy::owner_of(st, &org).await {
+            Some(flowr_ce::org_policy::Owner::Org { id }) => vec![base(vec![id])],
+            // A personal space: its projects' decisions (kept in the platform's
+            // log), and its agents' (an agent's turn may name no project).
+            Some(flowr_ce::org_policy::Owner::Personal { .. }) => {
+                let mut q: Vec<_> = projects.iter().map(|ns| flowr_ce::decision_log::Query { project: Some(ns.clone()), ..base(vec!["platform".into()]) }).collect();
+                for a in flowr_ce::agent_space::agent_ids_in(st, &projects).await {
+                    q.push(flowr_ce::decision_log::Query { agent: Some(a), ..base(vec!["platform".into()]) });
+                }
+                q
+            }
+            None => return refuse(StatusCode::NOT_FOUND, format!("no org or personal space {org:?}")),
+        };
+        (cand, queries)
+    };
     let (schema_base, fragments) = crate::collect_registry_schema(&storage).await;
     let build = |ps: &[(String, String, String)]| a3t_security::CedarHook::with_named_policies(&crate::named(ps), schema_base.as_deref(), &fragments).map(|h| h.quiet());
     let (now_hook, cand_hook) = match (build(&now_set), build(&cand_set)) {
@@ -113,14 +175,12 @@ pub async fn replay_handler(
         (Err(e), _) | (_, Err(e)) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, format!("the policies don't load: {e}")),
     };
 
-    // The org's decisions of the last `days`, newest first, paged.
-    let Some(org_id) = flowr_ce::org_policy::org_id(st, &org).await else {
-        return refuse(StatusCode::NOT_FOUND, format!("no org {org:?}"));
-    };
-    let since = (chrono::Utc::now() - chrono::Duration::days(days as i64)).timestamp_millis() as u64;
-    let mut q = flowr_ce::decision_log::Query { orgs: vec![org_id], since_ms: Some(since), limit: 500, ..Default::default() };
+    // Each query's decisions of the last `days`, newest first, paged; a decision
+    // two queries both find is replayed once.
     let (mut replayed, mut skipped, mut read) = (0usize, 0usize, 0usize);
     let mut flips: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for mut q in queries {
     while read < limit {
         let page = match flowr_ce::decision_log::recall(&q).await {
             Ok((rows, _)) => rows,
@@ -130,6 +190,9 @@ pub async fn replay_handler(
             break;
         }
         for r in &page {
+            if !seen.insert(s(r, "id")) {
+                continue;
+            }
             read += 1;
             let action = s(r, "action");
             if EVENTS.iter().any(|e| action.starts_with(e)) {
@@ -163,6 +226,7 @@ pub async fn replay_handler(
         }
         q.before_ms = last;
     }
+    }
     let flipped = flips.len();
     Json(json!({
         "org": org, "days": days, "read": read, "replayed": replayed, "skipped": skipped,
@@ -174,6 +238,17 @@ pub async fn replay_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agents_change_replaces_its_policy_and_what_inherits_it() {
+        let agents = vec![("gov".to_string(), "p".to_string()), ("ops".to_string(), "p".to_string())];
+        let n = agent_policy_names("gov", &agents);
+        for want in ["agent-gov", "agent-gov-broken", "agent-ops-from-gov", "agent-ops-from-gov-broken"] {
+            assert!(n.contains(want), "{want}");
+        }
+        // Not ops's own policy, nor what it inherits from others.
+        assert!(!n.contains("agent-ops") && !n.contains("agent-ops-from-other"));
+    }
 
     #[test]
     fn a_logged_decision_rebuilds_its_request() {

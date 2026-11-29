@@ -2,7 +2,8 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.5.2'
+  version: '1.5.4'
+  title: Agent control
   metadata:
     description: >
       The agents control plane. One flow, one action per call (input.action):
@@ -73,11 +74,10 @@ do:
   # ═══ create ════════════════════════════════════════════════════════════════
   # { action: create, from: {kind: template|agent, id, version?}, mode?: template | inherit|clone|fork,
   #   name, project?, values?: {system_prompt, llm_resource, mcp_servers, enabled_tools, ...},
-  #   agent_mode?: persistent|ephemeral|reactive, id? }
+  #   agent_mode?: persistent|ephemeral|reactive }  — the id is the name, agent_<project>_<name>
   - create:
       set:
         _from: '${ $context._in.from // {} }'
-        _id: '${ $context._in.id // ("agt-" + ((now * 1000000 | floor) | tostring)) }'
         _rel: '${ $context._in.mode // (if (($context._in.from // {}).kind // "") == "template" then "template" else "inherit" end) }'
       export:
         as: '${ $context + . }'
@@ -97,7 +97,7 @@ do:
         table: template_registry
         filter: '${ "id = ''" + $context._from.id + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_src: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
   - create_source_agent:
@@ -108,7 +108,7 @@ do:
         table: agent_configs
         filter: '${ "id = ''" + $context._from.id + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_src: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
   - create_found:
@@ -126,7 +126,7 @@ do:
         table: agent_configs
         filter: '${ "id = ''" + $context._id + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_exists: (((if type == "array" then . else (.rows // .data // []) end) | length) > 0)} }'
   - create_unique:
@@ -150,6 +150,12 @@ do:
             else ($raw | sub("^agent_"; "")) as $fn | if $fn == "" then "" else "agent_" + $ns + "_" + $fn end end }
       export:
         as: '${ $context + . }'
+  # The agent's id is its name (a3t/NAMING.md): no second, random id.
+  - create_id:
+      set:
+        _id: '${ $context._name }'
+      export:
+        as: '${ $context + . }'
   - create_name_check:
       if: '${ ($context._name | length) == 0 or ($context._name | length) > 96 }'
       raise:
@@ -163,9 +169,9 @@ do:
       with:
         operation: query
         table: agent_configs
-        filter: '${ "name = ''" + $context._name + "''" }'
+        filter: '${ "name = ''" + $context._name + "'' OR id = ''" + $context._name + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_taken: (((if type == "array" then . else (.rows // .data // []) end) | length) > 0)} }'
   - create_name_unique:
@@ -205,7 +211,7 @@ do:
         table: agent_configs
         records:
           - '${ $context._row }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -227,7 +233,16 @@ do:
             created_by: '${ $context._who }'
             created_at: '${ $context._now }'
             updated_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
+  # An agent made by inherit is held to its parent's policy from its first call
+  # (agent policies are compiled with what each agent inherits): reload them now.
+  - create_inherit_policies:
+      if: '${ $context._rel == "inherit" }'
+      call: registry
+      with:
+        operation: policies_reload
+      export:
+        as: '${ $context }'
   - create_event:
       call: lancedb
       with:
@@ -239,7 +254,7 @@ do:
             event_type: created
             payload: '${ {by: $context._who, from: $context._from, relation: $context._rel} | tojson }'
             created_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
   # Its memory space: the namespace the core keeps its memory in (its id), on the
   # org's ADB. Registered here, FlowR's versions and memory branches work on it
   # (/agents/{id}/versions, /branches). A failure is reported, not fatal.
@@ -257,7 +272,7 @@ do:
                     namespace: '${ $context._id }'
                     updated_by: '${ $context._who }'
                     updated_at: '${ $context._now }'
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
       catch:
         do:
           - space_failed:
@@ -323,7 +338,7 @@ do:
         table: agent_configs
         filter: '${ "id = ''" + ($context._in.id // "") + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_row: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
       metadata:
@@ -348,7 +363,7 @@ do:
         table: agent_relations
         filter: '${ "agent_id = ''" + $context._in.id + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_relrow: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
   - get_shares:
@@ -358,7 +373,7 @@ do:
         table: agent_shares
         filter: '${ "agent_id = ''" + $context._in.id + "''" }'
         limit: 200
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_shares: (if type == "array" then . else (.rows // .data // []) end)} }'
   - get_done:
@@ -397,7 +412,7 @@ do:
                 table: agent_relations
                 filter: '${ "agent_id = ''" + $context._cur + "''" }'
                 limit: 1
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
               export:
                 as: >-
                   ${ ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null) as $r
@@ -413,7 +428,7 @@ do:
         table: agent_relations
         filter: '${ "parent_id = ''" + ($context._in.id // "") + "''" }'
         limit: 200
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_down: ((if type == "array" then . else (.rows // .data // []) end) | map({id: .agent_id, relation: .relation, since: .created_at}))} }'
   - lineage_done:
@@ -442,7 +457,7 @@ do:
         operation: delete
         table: agent_relations
         filter: '${ "id = ''rel-" + $context._in.id + "''" }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -465,7 +480,7 @@ do:
             created_by: '${ $context._who }'
             created_at: '${ $context._now }'
             updated_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -492,7 +507,7 @@ do:
         table: agent_relations
         filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_relrow: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
   - compare_has_parent:
@@ -510,7 +525,7 @@ do:
         table: agent_configs
         filter: '${ "id = ''" + $context._in.id + "'' OR id = ''" + $context._relrow.parent_id + "''" }'
         limit: 2
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: >-
           ${ (if type == "array" then . else (.rows // .data // []) end) as $r
@@ -553,7 +568,7 @@ do:
       call: adb
       with:
         query: '${ "RECALL FROM PROCEDURAL NAMESPACE \"" + $context._fork_ns + "\" LIMIT 1000" }'
-        _resource: '${ $context._in.memory_resource // "a3t/adb" }'
+        _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
       export:
         as: '${ $context + {_procs: ((.data.records // .data.data.records // .records // []) | map(.data) | map(select((.kind // "") != "tool")) | map(del(.pattern_id, .severity, .confidence, .source, .success_count, .failure_count, .variables, .metadata, .version))), merged: 0, merge_failed: []} }'
   - merge_write:
@@ -571,7 +586,7 @@ do:
                           ${ def q: "\"" + (if type == "string" then . else tojson end | gsub("\\\\"; "\\\\") | gsub("\""; "\\\"")) + "\""; def v: if type == "array" then "[" + (map(q) | join(", ")) + "]" else q end;
                           "STORE INTO PROCEDURAL (" + ($_p | to_entries | map(select(.value != null)) | map(.key + " = " + (.value | v)) | join(", "))
                           + ") NAMESPACE " + ($context._src_ns | q) }
-                        _resource: '${ $context._in.memory_resource // "a3t/adb" }'
+                        _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
                       export:
                         as: '${ $context + {merged: ($context.merged + 1)} }'
                 catch:
@@ -588,7 +603,7 @@ do:
                                     "UPDATE INTO PROCEDURAL WHERE key = " + ($_p.key | q) + " ("
                                     + ($_p | to_entries | map(select(.key != "key" and .value != null)) | map(.key + " = " + (.value | v)) | join(", "))
                                     + ") NAMESPACE " + ($context._src_ns | q) }
-                                  _resource: '${ $context._in.memory_resource // "a3t/adb" }'
+                                  _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
                                 export:
                                   as: '${ $context + {merged: ($context.merged + 1)} }'
                           catch:
@@ -615,7 +630,7 @@ do:
             event_type: merged
             payload: '${ {by: $context._who, from: $context._in.id, procedures: $context.merged, failed: ($context.merge_failed | length)} | tojson }'
             created_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
   - merge_done:
       set:
         ok: '${ ($context.merge_failed | length) == 0 }'
@@ -636,7 +651,7 @@ do:
         values:
           relation: evolved
           updated_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -661,7 +676,7 @@ do:
         table: agent_shares
         filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
         limit: 200
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       output:
         as: '${ {ok: true, id: $context._in.id, shares: (if type == "array" then . else (.rows // .data // []) end)} }'
       then: end
@@ -680,7 +695,7 @@ do:
         operation: delete
         table: agent_shares
         filter: '${ "id = ''" + "shr-" + $context._in.id + "-" + $context._in.target + "''" }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -703,7 +718,7 @@ do:
             can_merge_back: '${ (($context._in.rights // {}).merge_back // false) | tostring }'
             granted_by: '${ $context._who }'
             granted_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
   - share_done:
       set:
         _out: '${ {ok: true, id: $context._in.id, target: $context._in.target} }'
@@ -718,7 +733,7 @@ do:
         operation: delete
         table: agent_shares
         filter: '${ "id = ''" + "shr-" + ($context._in.id // "") + "-" + ($context._in.target // "") + "''" }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -741,7 +756,7 @@ do:
         table: agent_shares
         filter: '${ "target = ''" + ($context._in.namespace // "") + "'' OR target = ''*''" }'
         limit: 500
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       output:
         as: '${ {ok: true, namespace: $context._in.namespace, shares: (if type == "array" then . else (.rows // .data // []) end)} }'
       then: end
@@ -754,7 +769,7 @@ do:
         operation: delete
         table: agent_relations
         filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -768,7 +783,7 @@ do:
         operation: delete
         table: agent_shares
         filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
   - forget_space:
       try:
         do:
@@ -778,7 +793,7 @@ do:
                 operation: delete
                 table: agent_memory
                 filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
       catch:
         do:
           - no_space_row:
@@ -800,7 +815,7 @@ do:
         table: a3t_agent_turns
         filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
         limit: '${ $context._in.limit // 2000 }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -840,7 +855,7 @@ do:
                 table: agent_memory
                 filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
                 limit: 1
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
               export:
                 as: '${ $context + {_space: ((if type == "array" then . else [] end) | .[0] // {} | .namespace // null)} }'
       catch:
@@ -869,7 +884,7 @@ do:
                       call: adb
                       with:
                         query: '${ "RECALL FROM " + $_type + " ALL NAMESPACE \"" + $context._ns + "\" LIMIT " + ($context._lim | tostring) }'
-                        _resource: '${ $context._in.memory_resource // "a3t/adb" }'
+                        _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
                       export:
                         # Each entry with its key and when it was stored, newest first.
                         as: >-
@@ -895,7 +910,7 @@ do:
                 table: agent_configs
                 filter: '${ "id = ''" + ($context._in.id // "") + "''" }'
                 limit: 1
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
               export:
                 as: >-
                   ${ $context + {_attached: ((if type == "array" then . else [] end) | .[0] // {} | (.variables // "{}")
@@ -920,7 +935,7 @@ do:
                       call: adb
                       with:
                         query: '${ "RECALL FROM SEMANTIC NAMESPACE \"" + $_sp + "\" LIMIT " + ($context._lim | tostring) }'
-                        _resource: '${ $context._in.memory_resource // "a3t/adb" }'
+                        _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
                       export:
                         as: >-
                           ${ $context + {_att: ($context._att + [{namespace: $_sp, entries:
@@ -967,7 +982,7 @@ do:
         table: agent_configs
         filter: '${ "id = ''" + $context._in.id + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -995,7 +1010,7 @@ do:
                 table: agent_memory
                 filter: '${ "agent_id = ''" + $context._in.id + "''" }'
                 limit: 1
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
               export:
                 as: '${ $context + {_space: ((if type == "array" then . else [] end) | .[0] // {} | .namespace // null)} }'
       catch:
@@ -1057,7 +1072,7 @@ do:
           | if $context._in.action == "memory_forget" then "FORGET FROM " + $context._type + " WHERE key = " + ($context._key | q) + " NAMESPACE " + ($context._ns | q)
             elif ($context._key // "") != "" then "UPDATE INTO " + $context._type + " WHERE key = " + ($context._key | q) + " (" + $f + ") NAMESPACE " + ($context._ns | q)
             else "STORE INTO " + $context._type + " (key = " + (($context._type | ascii_downcase) + "-" + ((now * 1000) | floor | tostring) | q) + (if $f == "" then "" else ", " + $f end) + ") NAMESPACE " + ($context._ns | q) end }
-        _resource: '${ $context._in.memory_resource // "a3t/adb" }'
+        _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
   - mem_done:
       set:
         _out: '${ {ok: true, id: $context._in.id, namespace: $context._ns, type: ($context._type | ascii_downcase), key: $context._key, op: (if $context._in.action == "memory_forget" then "forget" elif ($context._key // "") != "" then "update" else "store" end)} }'
@@ -1087,7 +1102,7 @@ do:
         table: agent_memory
         filter: '${ "namespace = ''" + $context._sp + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: '${ $context + {_taken: ((if type == "array" then . else [] end) | .[0] // null | if . == null then null else .agent_id end)} }'
   - att_other_check:
@@ -1109,7 +1124,7 @@ do:
             ${ $context._vars + {semantic_spaces: (if $context._in.action == "memory_attach" then ($context._attached + [$context._sp] | unique)
                else ($context._attached | map(select(. != $context._sp))) end)} | tojson }
           updated_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
   - att_done:
       set:
         _out: >-
@@ -1139,7 +1154,7 @@ do:
         table: agent_configs
         filter: '${ "id = ''" + $context._in.id + "''" }'
         limit: 1
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       metadata:
         a3t:
           policy:
@@ -1164,7 +1179,7 @@ do:
         table: agent_events
         filter: '${ "agent_config_id = ''" + $context._in.id + "'' AND event_type = ''blocked''" }'
         limit: 200
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
       export:
         as: >-
           ${ $context + {_prev: ((if type == "array" then . else [] end) | sort_by(.created_at) | reverse
@@ -1178,7 +1193,7 @@ do:
         values:
           status: '${ if $context._in.action == "block" then "blocked" elif $context._row.status == "blocked" then $context._prev else $context._row.status end }'
           updated_at: '${ $context._now }'
-        _resource: a3t/a3t-platform-db
+        _resource: a3t/db_a3t_platform
   - block_done:
       set:
         _out: >-
@@ -1208,7 +1223,7 @@ do:
                     event_type: '${ $context._ev.type }'
                     payload: '${ ($context._ev.payload // {}) + {by: $context._who} | tojson }'
                     created_at: '${ $context._now }'
-                _resource: a3t/a3t-platform-db
+                _resource: a3t/db_a3t_platform
       catch:
         do:
           - note_failed:

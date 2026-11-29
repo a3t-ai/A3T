@@ -2,17 +2,17 @@ document:
   dsl: 1.0.3
   namespace: system-tests
   name: adb-selftest
-  version: 1.0.1
+  version: 1.0.2
   metadata:
     description: >
       ADB end-to-end self-test, run from A3T. Checks memory (store, UPDATE supersedes,
       links, FORGET removes links), subscriptions (SUBSCRIBE / PUBLISH, next_events
       and ACK over MCP), and platform tables (call:lancedb insert / update / query /
-      delete on whichever backend a3t-platform-db uses). Returns a report:
+      delete on whichever backend db_a3t_platform uses). Returns a report:
       {passed, failed, ok, checks: [{check, ok, got}]}. Cleans up after itself.
-      Input (all optional): {"adb_resource": "a3t/adb",
+      Input (all optional): {"adb_resource": "a3t/db_a3t_adb",
       "mcp_resource": "<an MCP resource on ADB's /mcp>", "platform_resource":
-      "a3t/a3t-platform-db"}. Without mcp_resource the next_events check (MCP)
+      "a3t/db_a3t_platform"}. Without mcp_resource the next_events check (MCP)
       is skipped and listed under `skipped`.
 do:
 # ─── setup: a run id so repeated runs don't collide ───────────────────────────
@@ -24,9 +24,9 @@ do:
       as: '${ $context + . }'
 - resources:
     set:
-      _adb: ${ $context._in.adb_resource // "a3t/adb" }
+      _adb: ${ $context._in.adb_resource // "a3t/db_a3t_adb" }
       _mcp: ${ $context._in.mcp_resource // null }
-      _plat: ${ $context._in.platform_resource // "a3t/a3t-platform-db" }
+      _plat: ${ $context._in.platform_resource // "a3t/db_a3t_platform" }
       _fact: ${ "adbtest-fact-" + $context._run }
       _ep: ${ "adbtest-ep-" + $context._run }
       _topic: ${ "adbtest-" + $context._run }
@@ -144,7 +144,7 @@ do:
     export:
       as: '${ $context + {e_unsubscribe: .} }'
 
-# ─── platform tables (stage G) — embedded LanceDB or ADB, per a3t-platform-db ─
+# ─── platform tables (stage G) — embedded LanceDB or ADB, per db_a3t_platform ─
 - g_insert:
     call: lancedb
     with:

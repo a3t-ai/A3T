@@ -22,6 +22,42 @@
 //! ```
 //!
 //! The target must be empty. Execution history stays under the old name.
+//!
+//! `seed` fills a project from a template project (only those in [`SEEDS`]): every
+//! flow, resource and trigger is copied, with the template's name in both forms
+//! (`a3t-onboarding`, `a3t_onboarding`) replaced by the project's, in item names
+//! and inside them — `flow_a3t_onboarding_hello` in `ann-demo` becomes
+//! `flow_ann_demo_hello`. Items the project already has are left as they are, so
+//! seeding again only adds what is missing. The caller needs write access to the
+//! target; the template itself is never shown to them (A3T's onboarding uses it).
+//!
+//! `rename` gives a resource or a trigger its new ID (a3t/NAMING.md) and rewrites
+//! every reference to it: flows (a new patch release, made active), other
+//! resources' configs, triggers, and platform-table rows with an `id`; rows it
+//! can't rewrite are reported. A preview unless `dry_run` is false; `keep_old`
+//! leaves the old resource in place (for the platform database, which FlowR
+//! itself names: switch the image, then drop the old one). `create: false`
+//! only rewrites references to a copy made earlier; `rewrite: false` only makes
+//! the copy (so new releases can point at it before the rest moves).
+//!
+//! ```yaml
+//! call: registry
+//! with:
+//!   operation: rename
+//!   kind: resource          # or trigger (namespace not needed; from = its id)
+//!   namespace: a3t
+//!   from: claude-cli-max
+//!   to: llm_a3t_claude_cli_max
+//!   dry_run: true
+//! ```
+//!
+//! ```yaml
+//! call: registry
+//! with:
+//!   operation: seed
+//!   from: a3t-onboarding
+//!   to: ann-demo
+//! ```
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -358,6 +394,243 @@ async fn copy_item(storage: &dyn StorageBackend, principal: &flowr_policy::Princ
     }
 }
 
+/// `text` with every whole reference `old` (a `namespace/name`) written as `new`:
+/// `a3t/adb` is replaced, `a3t/adb-2` and `xa3t/adb` are not.
+pub fn replace_ref(text: &str, old: &str, new: &str) -> (String, usize) {
+    // A name goes on with letters, digits, `_`, `-`; a path with `/` before it.
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut n) = (text, 0);
+    while let Some(i) = rest.find(old) {
+        out.push_str(&rest[..i]);
+        let before = out.chars().last();
+        let after = rest[i + old.len()..].chars().next();
+        if before.is_some_and(|c| part(c) || c == '/' || c == '.') || after.is_some_and(part) {
+            out.push_str(old);
+        } else {
+            out.push_str(new);
+            n += 1;
+        }
+        rest = &rest[i + old.len()..];
+    }
+    out.push_str(rest);
+    (out, n)
+}
+
+fn replace_ref_json(v: &Value, old: &str, new: &str) -> Value {
+    match v {
+        Value::String(s) => Value::String(replace_ref(s, old, new).0),
+        Value::Array(a) => Value::Array(a.iter().map(|x| replace_ref_json(x, old, new)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), replace_ref_json(x, old, new))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The next patch release: 1.4.2 → 1.4.3 (anything else gets `.1` added).
+fn next_patch(v: &str) -> String {
+    let mut parts: Vec<String> = v.split('.').map(String::from).collect();
+    match parts.last().and_then(|p| p.parse::<u64>().ok()) {
+        Some(n) if parts.len() >= 2 => { *parts.last_mut().unwrap() = (n + 1).to_string(); parts.join(".") }
+        _ => format!("{v}.1"),
+    }
+}
+
+/// Rewrite `old` → `new` everywhere it is referred to (see the module docs).
+async fn rewrite_everywhere(storage: &dyn StorageBackend, old: &str, new: &str, dry_run: bool) -> std::result::Result<Value, String> {
+    let (mut flows, mut resources, mut triggers, mut rows, mut left) = (vec![], vec![], vec![], vec![], vec![]);
+    for ns in storage.workflows().namespaces().await.unwrap_or_default() {
+        for f in storage.workflows().list(&ns).await.unwrap_or_default() {
+            let Ok(rec) = storage.workflows().get(&ns, &f.name).await else { continue };
+            let (yaml, n) = replace_ref(&rec.raw_yaml, old, new);
+            if n == 0 { continue; }
+            let version = next_patch(&rec.metadata.version);
+            flows.push(format!("{ns}/{} {} → {version}", f.name, rec.metadata.version));
+            if dry_run { continue; }
+            let yaml = yaml.replacen(&format!("version: {}", rec.metadata.version), &format!("version: {version}"), 1)
+                .replacen(&format!("version: '{}'", rec.metadata.version), &format!("version: '{version}'"), 1)
+                .replacen(&format!("version: \"{}\"", rec.metadata.version), &format!("version: \"{version}\""), 1);
+            let mut moved = WorkflowRecord::from_yaml_owned(&yaml, rec.metadata.owner.clone()).map_err(|e| format!("flow {ns}/{}: {e}", f.name))?;
+            moved.metadata.enabled = rec.metadata.enabled;
+            if moved.metadata.version == rec.metadata.version {
+                return Err(format!("flow {ns}/{}: could not raise its version {} (write it as version: x.y.z)", f.name, rec.metadata.version));
+            }
+            storage.workflows().register(moved).await.map_err(|e| e.to_string())?;
+            storage.workflows().set_active_version(&ns, &f.name, &version).await.map_err(|e| e.to_string())?;
+        }
+    }
+    for ns in storage.resources().namespaces().await.unwrap_or_default() {
+        for r in storage.resources().list(&ns).await.unwrap_or_default() {
+            let Ok(full) = storage.resources().get(&ns, &r.name).await else { continue };
+            let config = replace_ref_json(&full.config, old, new);
+            if config == full.config { continue; }
+            resources.push(format!("{ns}/{}", r.name));
+            if !dry_run { storage.resources().update(&ns, &r.name, config).await.map_err(|e| e.to_string())?; }
+        }
+    }
+    for t in storage.triggers().list(None).await.unwrap_or_default() {
+        let moved = replace_ref_json(&t, old, new);
+        if moved == t { continue; }
+        let id = t.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        triggers.push(id.clone());
+        if dry_run { continue; }
+        storage.triggers().delete(&id).await.map_err(|e| e.to_string())?;
+        if let Err(e) = storage.triggers().create(moved).await {
+            let _ = storage.triggers().create(t.clone()).await;
+            return Err(format!("trigger {id}: {e}"));
+        }
+    }
+    let db = crate::platform_db::open_platform_db(storage, Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+    for table in db.list_tables().await.unwrap_or_default() {
+        let Ok(batches) = db.query(&table, None, 100_000).await else { continue };
+        for row in crate::handlers::call_lancedb::batches_to_json(&batches) {
+            let moved = replace_ref_json(&row, old, new);
+            if moved == row { continue; }
+            let Some(id) = row.get("id").and_then(|v| v.as_str()).map(String::from) else {
+                left.push(format!("{table}: a row without id"));
+                continue;
+            };
+            rows.push(format!("{table}/{id}"));
+            if dry_run { continue; }
+            let mut changed = serde_json::Map::new();
+            if let (Some(a), Some(b)) = (row.as_object(), moved.as_object()) {
+                for (k, v) in b { if a.get(k) != Some(v) { changed.insert(k.clone(), v.clone()); } }
+            }
+            db.update(&table, &format!("id = '{}'", id.replace('\'', "''")), &changed).await.map_err(|e| format!("{table}/{id}: {e}"))?;
+        }
+    }
+    Ok(json!({ "flows": flows, "resources": resources, "triggers": triggers, "platform_rows": rows, "not_rewritten": left }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn rename_item(storage: &dyn StorageBackend, principal: &flowr_policy::Principal, kind: &str, ns: &str, from: &str, to: &str, dry_run: bool, keep_old: bool, create: bool, rewrite: bool) -> std::result::Result<Value, String> {
+    use flowr_policy::namespace::{namespace_guard, NsAccess};
+    if from.is_empty() || to.is_empty() || from == to {
+        return Err("give `from` and a different `to`".into());
+    }
+    let g = namespace_guard();
+    match kind {
+        "resource" => {
+            if g.enforcing() && g.access(principal, ns).await < NsAccess::Write {
+                return Err(format!("renaming in '{ns}' needs write access there"));
+            }
+            let full = storage.resources().get(ns, from).await.map_err(|_| format!("no resource {ns}/{from}"))?;
+            let exists = storage.resources().get(ns, to).await.is_ok();
+            if create && exists {
+                return Err(format!("{ns}/{to} already exists"));
+            }
+            if !create && !exists {
+                return Err(format!("{ns}/{to} does not exist yet (rename with create first)"));
+            }
+            if !dry_run && create {
+                let mut copy = Resource::new(to.to_string(), full.type_ref.clone(), full.config.clone()).with_namespace(ns);
+                copy.tags = full.tags.clone();
+                copy.description = full.description.clone();
+                storage.resources().create(copy).await.map_err(|e| e.to_string())?;
+            }
+            let report = if rewrite { rewrite_everywhere(storage, &format!("{ns}/{from}"), &format!("{ns}/{to}"), dry_run).await? } else { json!(null) };
+            if !dry_run && rewrite && !keep_old {
+                storage.resources().delete(ns, from).await.map_err(|e| e.to_string())?;
+            }
+            if !dry_run { info!(%ns, %from, %to, create, rewrite, keep_old, "resource renamed"); }
+            Ok(json!({ "kind": "resource", "from": format!("{ns}/{from}"), "to": format!("{ns}/{to}"), "dry_run": dry_run, "kept_old": keep_old, "references": report }))
+        }
+        "trigger" => {
+            let t = storage.triggers().get(from).await.ok().flatten().ok_or(format!("no trigger {from}"))?;
+            let tns = t.get("namespace").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            if g.enforcing() && g.access(principal, &tns).await < NsAccess::Write {
+                return Err(format!("renaming a trigger in '{tns}' needs write access there"));
+            }
+            if storage.triggers().get(to).await.ok().flatten().is_some() {
+                return Err(format!("a trigger {to} already exists"));
+            }
+            if !dry_run {
+                let mut moved = t.clone();
+                moved["id"] = json!(to);
+                moved["name"] = json!(to);
+                storage.triggers().delete(from).await.map_err(|e| e.to_string())?;
+                if let Err(e) = storage.triggers().create(moved).await {
+                    let _ = storage.triggers().create(t.clone()).await;
+                    return Err(format!("trigger {from}: {e}"));
+                }
+                info!(%from, %to, "trigger renamed");
+            }
+            Ok(json!({ "kind": "trigger", "from": from, "to": to, "namespace": tns, "dry_run": dry_run }))
+        }
+        other => Err(format!("can't rename a {other}; resource or trigger (flows keep their name; agents are renamed by flow_a3t_agent_control)")),
+    }
+}
+
+/// Template projects `seed` may copy from.
+pub const SEEDS: &[&str] = &["a3t-onboarding"];
+
+/// `text` with the template's name, in its dash and underscore forms, replaced by the target's.
+fn seed_rename(text: &str, from: &str, to: &str) -> String {
+    text.replace(&from.replace('-', "_"), &to.replace('-', "_")).replace(from, to)
+}
+
+fn seed_rename_json(v: &Value, from: &str, to: &str) -> Value {
+    match v {
+        Value::String(s) => Value::String(seed_rename(s, from, to)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| seed_rename_json(x, from, to)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), seed_rename_json(x, from, to))).collect()),
+        other => other.clone(),
+    }
+}
+
+async fn seed_project(storage: &dyn StorageBackend, principal: &flowr_policy::Principal, from: &str, to: &str) -> std::result::Result<Value, String> {
+    if !SEEDS.contains(&from) {
+        return Err(format!("'{from}' is not a template project"));
+    }
+    if to.is_empty() || to == from {
+        return Err("`to` must be another project".into());
+    }
+    let g = flowr_policy::namespace::namespace_guard();
+    if g.enforcing() && g.access(principal, to).await < flowr_policy::namespace::NsAccess::Write {
+        return Err(format!("seeding '{to}' needs write access there"));
+    }
+    let (mut added, mut kept) = (Vec::new(), Vec::new());
+    for f in storage.workflows().list(from).await.map_err(|e| e.to_string())? {
+        let name = seed_rename(&f.name, from, to);
+        if storage.workflows().get(to, &name).await.is_ok() { kept.push(format!("flow {name}")); continue; }
+        let rec = storage.workflows().get(from, &f.name).await.map_err(|e| e.to_string())?;
+        let yaml = seed_rename(&rec.raw_yaml, from, to);
+        let mut copy = WorkflowRecord::from_yaml_owned(&yaml, Some(principal.id().to_string())).map_err(|e| format!("flow {}: {e}", f.name))?;
+        copy.metadata.enabled = rec.metadata.enabled;
+        storage.workflows().register(copy).await.map_err(|e| e.to_string())?;
+        added.push(format!("flow {name}"));
+    }
+    for r in storage.resources().list(from).await.map_err(|e| e.to_string())? {
+        let name = seed_rename(&r.name, from, to);
+        if storage.resources().get(to, &name).await.is_ok() { kept.push(format!("resource {name}")); continue; }
+        let full = storage.resources().get(from, &r.name).await.map_err(|e| e.to_string())?;
+        let mut copy = Resource::new(name.clone(), full.type_ref.clone(), seed_rename_json(&full.config, from, to)).with_namespace(to);
+        copy.tags = full.tags.clone();
+        copy.description = full.description.as_deref().map(|d| seed_rename(d, from, to));
+        storage.resources().create(copy).await.map_err(|e| e.to_string())?;
+        added.push(format!("resource {name}"));
+    }
+    let have: Vec<String> = storage.triggers().list(Some(to)).await.map_err(|e| e.to_string())?
+        .iter().filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from)).collect();
+    for t in storage.triggers().list(Some(from)).await.map_err(|e| e.to_string())? {
+        let mut copy = seed_rename_json(&t, from, to);
+        let name = copy.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        if have.contains(&name) { kept.push(format!("trigger {name}")); continue; }
+        if let Some(o) = copy.as_object_mut() {
+            o.insert("id".into(), json!(name));   // its id is its name (a3t/NAMING.md)
+            o.insert("namespace".into(), json!(to));
+        }
+        // A webhook's signing secret is the project's own, never the template's
+        // (every seeded project would otherwise accept the others' calls).
+        if copy.pointer("/config/secret").is_some_and(|v| !v.is_null()) {
+            copy["config"]["secret"] = json!(format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
+        }
+        storage.triggers().create(copy).await.map_err(|e| e.to_string())?;
+        added.push(format!("trigger {name}"));
+    }
+    info!(%from, %to, added = added.len(), kept = kept.len(), "project seeded");
+    Ok(json!({ "from": from, "to": to, "added": added, "kept": kept }))
+}
+
 #[async_trait]
 impl TaskHandler for RegistryHandler {
     fn task_type(&self) -> &str {
@@ -380,6 +653,71 @@ impl TaskHandler for RegistryHandler {
                     .map_err(|e| RuntimeError::task_failed(&task.name, e))
             }
             // Publish into an exposed project, or clone something exposed.
+            "rename" => {
+                let store = storage(ctx)?;
+                let flag = |k: &str, d: bool| with.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+                rename_item(store.as_ref(), &ctx.principal, &s("kind"), &s("namespace"), &s("from"), &s("to"), flag("dry_run", true), flag("keep_old", false), flag("create", true), flag("rewrite", true))
+                    .await
+                    .map(TaskResult::new)
+                    .map_err(|e| RuntimeError::task_failed(&task.name, e))
+            }
+            // A personal space renamed: its policy files move to the new handle and
+            // follow its moved projects (`moves`: [{from, to}]). Before the profile row changes.
+            "move_policy_owner" => {
+                let store = storage(ctx)?;
+                let moves: Vec<(String, String)> = with.get("moves").and_then(|v| v.as_array()).map(|a| a.iter()
+                    .map(|m| (m.get("from").and_then(|v| v.as_str()).unwrap_or_default().to_string(), m.get("to").and_then(|v| v.as_str()).unwrap_or_default().to_string()))
+                    .filter(|(f, t)| !f.is_empty() && !t.is_empty()).collect()).unwrap_or_default();
+                let dry_run = with.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+                crate::org_policy::move_owner(store.as_ref(), &ctx.principal, &s("from"), &s("to"), &moves, dry_run)
+                    .await
+                    .map(TaskResult::new)
+                    .map_err(|e| RuntimeError::task_failed(&task.name, e))
+            }
+            // Reload the policy set everywhere (after a change the gate can't see,
+            // such as a new agent that inherits its parent's policy). Harmless to repeat.
+            "policies_reload" => {
+                if let Some(g) = crate::policy_gate::get() { g.changed().await; }
+                Ok(TaskResult::new(json!({ "reloaded": true })))
+            }
+            // An agent's own policy (a kind: a3t/policy file), saved as through
+            // PUT /agents/{id}/policy: who may change it, compiled first, reloaded.
+            "agent_policy" => {
+                let store = storage(ctx)?;
+                let r = crate::agent_space::security::save_policy(store.as_ref(), &ctx.principal, &s("agent_id"), &s("policy"), None).await;
+                let (saved, resp) = match r { Ok(x) => (true, x), Err(x) => (false, x) };
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                if saved && status.is_success() {
+                    Ok(TaskResult::new(v))
+                } else {
+                    let why = v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string());
+                    Err(RuntimeError::task_failed(&task.name, format!("the agent's policy was not saved: {why}")))
+                }
+            }
+            // Branch an agent (POST /agents/{id}/branches), from a flow.
+            "agent_branch" => {
+                let store = storage(ctx)?;
+                let parent = with.get("parent").and_then(|v| v.as_str());
+                match crate::agent_space::branch_agent(store.as_ref(), &ctx.principal, &s("agent_id"), &s("name"), parent).await {
+                    Ok(v) => Ok(TaskResult::new(v)),
+                    Err(resp) => {
+                        let status = resp.status();
+                        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                        let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                        let why = v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string());
+                        Err(RuntimeError::task_failed(&task.name, format!("the branch was not made: {why}")))
+                    }
+                }
+            }
+            "seed" => {
+                let store = storage(ctx)?;
+                seed_project(store.as_ref(), &ctx.principal, &s("from"), &s("to"))
+                    .await
+                    .map(TaskResult::new)
+                    .map_err(|e| RuntimeError::task_failed(&task.name, e))
+            }
             "copy" => {
                 let store = storage(ctx)?;
                 let item = { let n = s("name"); if n.is_empty() { s("id") } else { n } };
@@ -514,6 +852,30 @@ impl TaskHandler for RegistryHandler {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rename_replaces_whole_references_only() {
+        let (t, n) = super::replace_ref("_resource: a3t/adb\nother: a3t/adb-2 x/a3t/adb za3t/adb a3t/adb.", "a3t/adb", "a3t/db_a3t_adb");
+        assert_eq!(n, 2, "{t}");
+        assert!(t.contains("_resource: a3t/db_a3t_adb\n") && t.contains("a3t/adb-2") && t.contains("za3t/adb") && t.ends_with("a3t/db_a3t_adb."));
+        assert_eq!(super::next_patch("1.4.2"), "1.4.3");
+        assert_eq!(super::next_patch("2"), "2.1");
+    }
+
+    #[test]
+    fn seed_renames_both_forms_of_the_template() {
+        let yaml = "document:\n  namespace: a3t-onboarding\n  name: flow_a3t_onboarding_hello\ndo:\n- call:\n    run:\n      workflow: { namespace: a3t-onboarding, name: flow_a3t_onboarding_broken }\n";
+        let out = super::seed_rename(yaml, "a3t-onboarding", "ann-lee-demo");
+        assert!(out.contains("namespace: ann-lee-demo"));
+        assert!(out.contains("name: flow_ann_lee_demo_hello"));
+        assert!(out.contains("name: flow_ann_lee_demo_broken"));
+        assert!(!out.contains("onboarding"));
+        let t = serde_json::json!({ "name": "trg_a3t_onboarding_daily", "targets": [{ "namespace": "a3t-onboarding", "name": "flow_a3t_onboarding_hello" }] });
+        let r = super::seed_rename_json(&t, "a3t-onboarding", "ann-demo");
+        assert_eq!(r["name"], "trg_ann_demo_daily");
+        assert_eq!(r["targets"][0]["namespace"], "ann-demo");
+        assert_eq!(r["targets"][0]["name"], "flow_ann_demo_hello");
+    }
     use super::rewrite_refs;
 
     #[test]

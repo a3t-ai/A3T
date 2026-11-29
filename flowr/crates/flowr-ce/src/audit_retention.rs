@@ -25,7 +25,7 @@ use serde_json::{json, Map, Value};
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 use crate::platform_db::open_platform_db;
 
 pub const TABLE: &str = "org_audit_retention";
@@ -56,8 +56,13 @@ pub async fn of(s: &dyn StorageBackend, org: &str) -> (u64, bool) {
     }
 }
 
-async fn get_retention(State(s): St, p: P, Path(org): Path<String>) -> Response {
+async fn get_retention(State(s): St, p: P, Path(key): Path<String>) -> Response {
     let principal = p.map(|Extension(p)| p).unwrap_or_else(|| Principal::service("anonymous"));
+    // An agent's decisions are kept as its owner keeps them.
+    let org = match crate::org_policy::resolve_key(s.as_ref(), &principal, &key).await {
+        Ok((o, _)) => o,
+        Err(r) => return r,
+    };
     if let Err(r) = crate::org_policy::allowed(s.as_ref(), &principal, &org).await {
         return r;
     }
@@ -75,7 +80,13 @@ async fn put_retention(State(s): St, p: P, Path(org): Path<String>, Json(b): Jso
 /// Change an org's retention or hold. Shortening it, or lifting a hold, is a
 /// change its second approver approves when it has one.
 pub(crate) async fn set(s: &dyn StorageBackend, principal: &Principal, org: &str, b: &Value, approved: Option<&str>) -> Result<Response, Response> {
+    if crate::org_policy::agent_key(org).is_some() {
+        return Err(err(StatusCode::BAD_REQUEST, "an agent's decisions are kept as its org (or personal space) keeps them: change it there"));
+    }
     crate::org_policy::allowed(s, principal, org).await?;
+    if matches!(crate::org_policy::owner_of(s, org).await, Some(crate::org_policy::Owner::Personal { .. })) {
+        return Err(err(StatusCode::BAD_REQUEST, "a personal space's decisions are kept in the platform's log: its retention is the platform's"));
+    }
     let (days_now, hold_now) = of(s, org).await;
     let days = match b.get("retention_days") {
         None => days_now,
@@ -90,7 +101,7 @@ pub(crate) async fn set(s: &dyn StorageBackend, principal: &Principal, org: &str
         return crate::policy_changes::propose(s, principal, org, "settings", "retention", "", json!({ "retention_days": days, "legal_hold": hold }),
             &format!("decision log: keep {} days, legal hold {}", if days == 0 { "forever".to_string() } else { days.to_string() }, if hold { "on" } else { "off" })).await;
     }
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(TABLE, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let by = approved.map(str::to_string).unwrap_or_else(|| principal.id().to_string());

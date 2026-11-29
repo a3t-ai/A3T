@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_audit
-  version: 1.0.0
+  version: 1.0.1
+  title: Audit log
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
@@ -36,7 +37,7 @@ do:
         details: ${ .input.data.details }
         ip: ${ .input.data.ip }
         created_at: ${ .input.timestamp }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -51,7 +52,7 @@ do:
       table: audit_log
       filter: org_id = "${ .input.org_id }"
       limit: 50
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:
@@ -66,7 +67,7 @@ do:
       table: audit_log
       filter: ${ .input.filter }
       limit: ${ .input.limit }
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     metadata:
       a3t:
         policy:

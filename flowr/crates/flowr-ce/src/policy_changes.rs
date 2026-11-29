@@ -29,7 +29,7 @@ use serde_json::{json, Map, Value};
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, PLATFORM_DB_RESOURCE};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
 use crate::platform_db::{open_platform_db, PlatformDb};
 
 pub const SETTINGS: &str = "org_policy_settings";
@@ -70,7 +70,7 @@ pub fn routes() -> Router<Arc<dyn StorageBackend>> {
 }
 
 async fn db(s: &dyn StorageBackend) -> Result<Arc<dyn PlatformDb>, String> {
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     for (t, cols) in [(SETTINGS, &SETTINGS_COLUMNS[..]), (CHANGES, &CHANGE_COLUMNS[..]), (GOVERNANCE, &GOVERNANCE_COLUMNS[..])] {
         let schema: Map<String, Value> = cols.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(t, Some(&schema), "create_if_not_exists").await?;
@@ -182,7 +182,7 @@ async fn apply_agent_update(s: &dyn StorageBackend, principal: &Principal, paylo
     if filter.is_empty() || values.is_empty() {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "the held change has no filter or values"));
     }
-    let db = open_platform_db(s, Some(PLATFORM_DB_RESOURCE), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
     let before = query_platform_table(s, "agent_configs", Some(filter.to_string()), 1).await.ok().and_then(|r| r.into_iter().next());
     db.update("agent_configs", filter, &values).await.map_err(internal)?;
     if let Some(b) = before {
@@ -216,11 +216,29 @@ pub async fn propose(s: &dyn StorageBackend, principal: &Principal, org: &str, t
     }))).into_response())
 }
 
-async fn get_settings(State(s): St, p: P, Path(org): Path<String>) -> Response {
+async fn get_settings(State(s): St, p: P, Path(key): Path<String>) -> Response {
     let principal = who(p);
     let s = s.as_ref();
+    // An agent follows its owner's settings (its org's, or its personal space's).
+    let (org, agent) = match crate::org_policy::resolve_key(s, &principal, &key).await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
     if let Err(r) = crate::org_policy::allowed(s, &principal, &org).await {
         return r;
+    }
+    let personal = matches!(crate::org_policy::owner_of(s, &org).await, Some(crate::org_policy::Owner::Personal { .. }));
+    if personal || agent.is_some() {
+        // Read here; a personal space has one person (nobody to approve a change),
+        // and an agent's settings are its owner's (changed there).
+        let pending = query_platform_table(s, CHANGES, Some(format!("org = {} AND status = 'pending'", sql_quote(&org))), 1000).await
+            .unwrap_or_default().iter().filter(|r| agent.as_deref().is_none_or(|a| for_agent(r, a))).count();
+        let role = if personal { "owner".to_string() } else { org_role(s, &principal, &org).await };
+        return Json(json!({ "org": key, "owner": org, "agent": agent, "personal": personal,
+            "four_eyes": !personal && four_eyes(s, &org).await, "pending": pending,
+            "governance": governance(s, &org).await, "my_role": role,
+            "can_govern": !personal && agent.is_none() && (role == "platform" || role == "securityadmin"),
+            "can_approve": !personal && may_approve(s, &principal, &org).await.is_ok() })).into_response();
     }
     let pending = query_platform_table(s, CHANGES, Some(format!("org = {} AND status = 'pending'", sql_quote(&org))), 1000).await
         .map(|r| r.len()).unwrap_or(0);
@@ -235,6 +253,12 @@ async fn get_settings(State(s): St, p: P, Path(org): Path<String>) -> Response {
 async fn put_settings(State(s): St, p: P, Path(org): Path<String>, Json(b): Json<Value>) -> Response {
     let principal = who(p);
     let s = s.as_ref();
+    if let Some(id) = crate::org_policy::agent_key(&org) {
+        return err(StatusCode::BAD_REQUEST, format!("agent {id} follows its owner's settings: change them on its org or personal space"));
+    }
+    if matches!(crate::org_policy::owner_of(s, &org).await, Some(crate::org_policy::Owner::Personal { .. })) {
+        return err(StatusCode::BAD_REQUEST, "a personal space has one person: there is no second approver or lock to set");
+    }
     if let Err(r) = crate::org_policy::allowed(s, &principal, &org).await {
         return r;
     }
@@ -321,13 +345,26 @@ fn change_json(r: &Value) -> Value {
     })
 }
 
-async fn list_changes(State(s): St, p: P, Path(org): Path<String>) -> Response {
+/// A held change to agent `id`'s own policy or record.
+fn for_agent(r: &Value, id: &str) -> bool {
+    matches!(col(r, "target").as_str(), "agent" | "agent-record") && col(r, "subject") == id
+}
+
+async fn list_changes(State(s): St, p: P, Path(key): Path<String>) -> Response {
     let principal = who(p);
     let s = s.as_ref();
+    // An agent's changes are held in its owner's queue: those for it.
+    let (org, agent) = match crate::org_policy::resolve_key(s, &principal, &key).await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
     if let Err(r) = crate::org_policy::allowed(s, &principal, &org).await {
         return r;
     }
     let mut rows = query_platform_table(s, CHANGES, Some(format!("org = {}", sql_quote(&org))), 10_000).await.unwrap_or_default();
+    if let Some(a) = agent.as_deref() {
+        rows.retain(|r| for_agent(r, a));
+    }
     rows.sort_by(|a, b| (col(b, "status") == "pending").cmp(&(col(a, "status") == "pending")).then(col(b, "at").cmp(&col(a, "at"))));
     rows.truncate(200);
     let me = principal.id().to_string();
@@ -337,7 +374,7 @@ async fn list_changes(State(s): St, p: P, Path(org): Path<String>) -> Response {
         c["can_decide"] = json!(can_approve && col(r, "status") == "pending" && col(r, "by") != me);
         c
     }).collect();
-    Json(json!({ "org": org, "four_eyes": four_eyes(s, &org).await, "changes": list })).into_response()
+    Json(json!({ "org": key, "owner": org, "agent": agent, "four_eyes": four_eyes(s, &org).await, "changes": list })).into_response()
 }
 
 async fn pending(s: &dyn StorageBackend, principal: &Principal, org: &str, id: &str) -> Result<Value, Response> {
@@ -365,9 +402,13 @@ async fn decide(s: &dyn StorageBackend, row: &Value, status: &str, by: &str, not
     db.upsert(CHANGES, &["id"], &[r]).await.map(|_| ())
 }
 
-async fn approve(State(s): St, p: P, Path((org, id)): Path<(String, String)>, body: Option<Json<Value>>) -> Response {
+async fn approve(State(s): St, p: P, Path((key, id)): Path<(String, String)>, body: Option<Json<Value>>) -> Response {
     let principal = who(p);
     let s = s.as_ref();
+    let org = match crate::org_policy::resolve_key(s, &principal, &key).await {
+        Ok((o, _)) => o,
+        Err(r) => return r,
+    };
     let row = match pending(s, &principal, &org, &id).await {
         Ok(r) => r,
         Err(r) => return r,
@@ -404,9 +445,13 @@ async fn approve(State(s): St, p: P, Path((org, id)): Path<(String, String)>, bo
     }
 }
 
-async fn reject(State(s): St, p: P, Path((org, id)): Path<(String, String)>, body: Option<Json<Value>>) -> Response {
+async fn reject(State(s): St, p: P, Path((key, id)): Path<(String, String)>, body: Option<Json<Value>>) -> Response {
     let principal = who(p);
     let s = s.as_ref();
+    let org = match crate::org_policy::resolve_key(s, &principal, &key).await {
+        Ok((o, _)) => o,
+        Err(r) => return r,
+    };
     let row = match pending(s, &principal, &org, &id).await {
         Ok(r) => r,
         Err(r) => {

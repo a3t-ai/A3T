@@ -83,8 +83,9 @@ impl TaskHandler for McpHandler {
             format!("http://localhost:{}/message", 3099)
         };
 
-        // Ensure URL ends with /message for JSON-RPC
-        let server_url = flowr_mcp_core::mcp_message_url(&server_url);
+        // Ensure URL ends with /message for JSON-RPC (A3T's own servers); a
+        // Streamable HTTP server keeps its one endpoint.
+        let server_url = if flowr_mcp_core::streamable::is_streamable(&server_url) { server_url } else { flowr_mcp_core::mcp_message_url(&server_url) };
 
         info!(task = %task.name, method = %method, tool = %tool_name, server = %server_url, "calling MCP");
 
@@ -127,26 +128,32 @@ impl TaskHandler for McpHandler {
             }
         }
 
-        let mut req = flowr_mcp_core::with_adb_auth(self.client.post(&server_url), &server_url)
-            .header("Content-Type", "application/json");
         // ID-4: a flow step acting as an agent names it, and its person, signed.
-        if !flowr_mcp_core::is_self_mcp_url(&server_url) {
-            if let Some((agent, person)) = crate::agent_token::of_principal(&ctx.principal) {
-                if let Ok(t) = crate::agent_token::mint(&agent, person.as_deref(), Some(&ctx.namespace), &server_url) {
-                    req = req.header(crate::agent_token::HEADER, t);
-                }
-            }
-        }
-        let resp = req
-            .json(&mcp_request)
-            .send()
-            .await
-            .map_err(|e| RuntimeError::Communication(format!("MCP call failed: {}", e)))?;
-
-        // A refusal or a JSON-RPC error is an error, not an empty answer.
-        let status = resp.status();
-        let resp_body: Value = resp.json().await
-            .map_err(|e| RuntimeError::Communication(format!("MCP server {server_url} answered {status} with no JSON: {e}")))?;
+        let token = if flowr_mcp_core::is_self_mcp_url(&server_url) { None } else {
+            crate::agent_token::of_principal(&ctx.principal)
+                .and_then(|(agent, person)| crate::agent_token::mint(&agent, person.as_deref(), Some(&ctx.namespace), &server_url).ok())
+        };
+        let (status, resp_body): (reqwest::StatusCode, Value) = if flowr_mcp_core::streamable::is_streamable(&server_url) {
+            let params = mcp_request.get("params").cloned().unwrap_or(json!({}));
+            let body = flowr_mcp_core::streamable::request(&self.client, &server_url, method, params,
+                &|r| match &token { Some(t) => r.header(crate::agent_token::HEADER, t), None => r }).await
+                .map_err(RuntimeError::Communication)?;
+            (reqwest::StatusCode::OK, body)
+        } else {
+            let mut req = flowr_mcp_core::with_adb_auth(self.client.post(&server_url), &server_url)
+                .header("Content-Type", "application/json");
+            if let Some(t) = &token { req = req.header(crate::agent_token::HEADER, t); }
+            let resp = req
+                .json(&mcp_request)
+                .send()
+                .await
+                .map_err(|e| RuntimeError::Communication(format!("MCP call failed: {}", e)))?;
+            // A refusal or a JSON-RPC error is an error, not an empty answer.
+            let status = resp.status();
+            let body = resp.json().await
+                .map_err(|e| RuntimeError::Communication(format!("MCP server {server_url} answered {status} with no JSON: {e}")))?;
+            (status, body)
+        };
         if !status.is_success() {
             let why = resp_body.get("error").map(|e| e.as_str().map(String::from).unwrap_or_else(|| e.to_string())).unwrap_or_default();
             return Err(RuntimeError::Communication(format!("MCP server {server_url} answered {status}{}", if why.is_empty() { String::new() } else { format!(": {why}") })));
@@ -205,8 +212,13 @@ async fn resolve_mcp_url_from_resource(ctx: &ExecutionContext, resource_name: &s
 
     let resource = storage.resources().get(ns, name).await.ok()?.in_environment();
     // Try url field, then endpoint, then server
-    Some(resource.config.get("url").and_then(|v| v.as_str())
+    let url = resource.config.get("url").and_then(|v| v.as_str())
         .or_else(|| resource.config.get("endpoint").and_then(|v| v.as_str()))
         .or_else(|| resource.config.get("server").and_then(|v| v.as_str()))
-        .map(|s| s.to_string()))
+        .map(|s| s.to_string());
+    // A Streamable HTTP server (a public MCP server) is called at its URL as given.
+    if let Some(u) = &url {
+        if flowr_mcp_core::streamable::wants(&resource.config) { flowr_mcp_core::streamable::mark(u); }
+    }
+    Some(url)
 }

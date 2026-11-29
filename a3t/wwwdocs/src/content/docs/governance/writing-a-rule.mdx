@@ -17,7 +17,7 @@ applies_to: { org: true }
 rules:
   - who: { roles: [Operator], agents: any }
     cannot: [models.use]
-    on: { models: { not_in: [a3t/claude-cli-max] } }
+    on: { models: { not_in: [a3t/llm_a3t_claude_cli_max] } }
     reason: Acme uses only its approved model.
 ```
 

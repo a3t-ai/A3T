@@ -1,0 +1,552 @@
+document:
+  dsl: 1.0.3
+  namespace: a3t
+  name: flow_a3t_onboarding
+  version: 1.3.4
+  title: Onboarding
+  metadata:
+    description: >
+      A person's first run. The console calls { action: start } after every
+      sign-in. Everyone signed in gets a handle of their own if they have none
+      (made from their email; they can change it later, flow_a3t_profile
+      rename). Someone new — who signed up with Google, GitHub or LinkedIn:
+      may build, is in no org and owns no project — also gets one project, the
+      personal demo project <handle>-demo, which only they see, filled for the
+      guided path: the sample flows and triggers of the template project
+      a3t-onboarding (registry seed: renamed to the project, webhooks get their
+      own secret) and the demo agent agent_<handle>_demo_helpdesk. FlowR runs
+      start as the person at their first sign-in; the console calls it again
+      after every sign-in. A set-up cut short (step "setup") carries on where
+      it stopped; one that is done (step "welcome" or later) is a no-op. For
+      everyone else start is a no-op after the handle. { action: get }
+      answers the state only.
+      Input: { action: start | get, email?, name? }.
+      Output: { ok, onboarding? (user_id, handle, project, step, created_at),
+      created?, eligible?, error? }. The caller is $context._principal.
+# Request/response for the console: a run that is interrupted is retried by the
+# caller (start is idempotent), so it keeps no step journal (spec §5.15).
+metadata:
+  a3t:
+    extends: system/flow_system_base@1.0.0
+    durability: transient
+do:
+- whoami:
+    set:
+      _me: '${ ($context._principal // {}).user }'
+      # Only someone who may build is set up (self-serve accounts get the
+      # operator role from their sign-in provider, which carries Admin,
+      # Operator and Viewer). Platform staff (SuperAdmin, SecurityAdmin) are
+      # left alone; so is anyone in an org (checked below).
+      _newcomer_role: '${ (($context._principal // {}).roles // []) as $r | ($r | index("Operator") != null) and (["SuperAdmin", "SecurityAdmin"] | map(. as $x | $r | index($x) != null) | any | not) }'
+      _args: '${ . }'
+    export:
+      as: "."
+- signed-in:
+    switch:
+    - anonymous:
+        when: '${ $context._me == null }'
+        then: deny
+    - default:
+        then: load-state
+- deny:
+    set:
+      ok: false
+      error: Sign in first.
+    then: end
+# No onboarding table until the first person is set up.
+- load-state:
+    try:
+      do:
+      - load-state-query:
+          call: lancedb
+          with:
+            operation: query
+            table: onboarding
+            filter: user_id = "${ $context._me }"
+            limit: 1
+            _resource: a3t/db_a3t_platform
+          export:
+            as: '${ $context + {_state: .} }'
+    catch:
+      do:
+      - load-state-none:
+          set:
+            _state: []
+          export:
+            as: "."
+- route:
+    switch:
+    - known:
+        when: '${ ($context._state | length) > 0 and (($context._state[0].step // "") != "setup" or ($context._args.action // "get") != "start") }'
+        then: known
+    - get:
+        when: '${ ($context._args.action // "get") != "start" }'
+        then: not-started
+    - default:
+        then: load-profile
+- known:
+    set:
+      ok: true
+      created: false
+      onboarding: '${ $context._state[0] }'
+    then: end
+- not-started:
+    set:
+      ok: true
+      onboarding: null
+    then: end
+
+# ── start: is this a newcomer? ──
+- load-profile:
+    call: lancedb
+    with:
+      operation: query
+      table: profiles
+      filter: user_id = "${ $context._me }"
+      limit: 1
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_profile: .}'
+- load-my-orgs:
+    call: lancedb
+    with:
+      operation: query
+      table: org_members
+      filter: user_id = "${ $context._me }"
+      limit: 1
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_myorgs: .}'
+- load-my-projects:
+    call: lancedb
+    with:
+      operation: query
+      table: projects
+      filter: owner_id = "${ $context._me }"
+      limit: 1
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_myprojects: .}'
+# Everyone gets a handle first; only a newcomer also gets the demo project.
+- handle-first:
+    switch:
+    - has-handle:
+        when: '${ ($context._profile | length) > 0 }'
+        then: use-handle
+    - default:
+        then: propose-handle
+- not-eligible:
+    set:
+      ok: true
+      eligible: false
+      handle: '${ $context._handle }'
+      # Why not: the role (staff or viewer), an org, or projects of their own.
+      reason: '${ if ($context._newcomer_role | not) then "role" elif ($context._myorgs | length) > 0 then "org" else "projects" end }'
+      onboarding: null
+    then: end
+
+# ── a handle from the email: ann.lee@x.io → ann-lee, then ann-lee-2 … if taken ──
+- propose-handle:
+    set:
+      _base: >-
+        ${ (($context._args.email // "") | split("@") | .[0] | ascii_downcase
+             | gsub("[^a-z0-9]+"; "-") | gsub("^-+|-+$"; "") | .[0:20] | gsub("-+$"; "")) as $b
+           | (if ($b | length) < 2 then "user" else $b end) as $b
+           | (if (["a3t", "system", "default", "admin", "api", "p", "www", "platform", "org", "user"] | index($b)) != null then $b + "-1" else $b end) }
+    export:
+      as: "."
+- taken-profiles:
+    call: lancedb
+    with:
+      operation: query
+      table: profiles
+      filter: handle = "${ $context._base }" OR handle LIKE "${ $context._base }-%"
+      limit: 1000
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_taken_p: .}'
+- taken-orgs:
+    call: lancedb
+    with:
+      operation: query
+      table: orgs
+      filter: slug = "${ $context._base }" OR slug LIKE "${ $context._base }-%"
+      limit: 1000
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_taken_o: .}'
+- pick-handle:
+    set:
+      _handle: >-
+        ${ ([$context._taken_p[].handle] + [$context._taken_o[].slug]) as $t
+           | [$context._base] + [range(2; 1000) | "\($context._base)-\(.)"]
+           | map(select(. as $h | $t | index($h) == null)) | .[0] }
+    export:
+      as: "."
+- claim:
+    run:
+      workflow:
+        namespace: a3t
+        name: flow_a3t_profile
+        input:
+          action: claim
+          handle: '${ $context._handle }'
+          email: '${ $context._args.email // "" }'
+          name: '${ $context._args.name // "" }'
+    export:
+      as: '${ $context + {_claim: .} }'
+- claimed:
+    switch:
+    - failed:
+        when: '${ ($context._claim.ok // false) | not }'
+        then: claim-failed
+    - default:
+        then: newcomer-check
+- claim-failed:
+    set:
+      ok: false
+      error: '${ "Your handle could not be set up: " + ($context._claim.error // "unknown error") }'
+    then: end
+- use-handle:
+    set:
+      _handle: '${ $context._profile[0].handle }'
+    export:
+      as: "."
+    then: newcomer-check
+- newcomer-check:
+    switch:
+    - resuming:
+        when: '${ ($context._state | length) > 0 }'
+        then: ensure-project
+    - not-a-newcomer:
+        when: '${ ($context._newcomer_role | not) or ($context._myorgs | length) > 0 or ($context._myprojects | length) > 0 }'
+        then: not-eligible
+    - default:
+        then: make-project
+
+# ── the demo project, theirs alone, and what goes in it ──
+# Recorded first (step "setup"), so a set-up cut short is carried on, not lost.
+- make-project:
+    call: lancedb
+    with:
+      operation: insert
+      table: onboarding
+      records:
+      - user_id: '${ $context._me }'
+        handle: '${ $context._handle }'
+        project: '${ $context._handle + "-demo" }'
+        step: setup
+        created_at: '${ now | todate }'
+      _resource: a3t/db_a3t_platform
+- ensure-project:
+    call: lancedb
+    with:
+      operation: query
+      table: projects
+      filter: namespace = "${ $context._handle }-demo"
+      limit: 1
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_demo: .}'
+- has-project:
+    switch:
+    - there:
+        when: '${ ($context._demo | length) > 0 }'
+        then: seed
+    - default:
+        then: create-project
+- create-project:
+    run:
+      workflow:
+        namespace: a3t
+        name: flow_a3t_projects
+        input:
+          action: create
+          owner_kind: user
+          owner: '${ $context._handle }'
+          name: demo
+          display_name: Demo
+          description: Your own project to learn A3T in. Only you (and the platform's SuperAdmins) can see it.
+          private: false
+    export:
+      as: '${ $context + {_project: .} }'
+- made:
+    switch:
+    - failed:
+        when: '${ ($context._project.ok // false) | not }'
+        then: project-failed
+    - default:
+        then: seed
+- project-failed:
+    set:
+      ok: false
+      error: '${ "Your demo project could not be created: " + ($context._project.error // "unknown error") }'
+    then: end
+# The sample flows and triggers, renamed to the project (only what is missing).
+- seed:
+    try:
+      do:
+      - seed-copy:
+          call: registry
+          with:
+            operation: seed
+            from: a3t-onboarding
+            to: '${ $context._handle + "-demo" }'
+          export:
+            as: '${ $context + {_seeded: .} }'
+    catch:
+      do:
+      - seed-failed:
+          set:
+            _problems: '${ ($context._problems // []) + ["samples: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+          export:
+            as: '${ $context + {_problems: ._problems} }'
+# ── The demo agents, each made once (one that is there is left as it is) ──
+#   helpdesk     a simple chat agent, with shop facts linked as a graph, and a
+#                branch "shorter-answers" with a memory of its own
+#   governed     a chat agent with a public MCP server (DeepWiki) and a tool
+#                policy: it may read the wiki, never ask its model
+#   ops          inherits from governed: the same server, held to governed's
+#                policy (live: change governed's policy and ops follows)
+#   procedures   procedural memory first: procedures that run flows (order
+#                status, refunds); the LLM only for what they can't do
+- demo-plan:
+    set:
+      _ns: '${ $context._handle + "-demo" }'
+      _nsu: '${ ($context._handle + "_demo") | gsub("-"; "_") }'
+    export:
+      as: '${ $context + . }'
+- demo-specs:
+    set:
+      _specs: >-
+        ${ ("a3t/llm_a3t_claude_cli_max") as $llm | $context._nsu as $u | $context._ns as $n | [
+          { fn: "helpdesk", from: { kind: "template", id: "tmpl_a3t_agent" }, mode: "template",
+            values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm,
+              system_prompt: "You are Helpdesk, the demo agent of a new A3T user. You answer customer questions for a small online shop (Acme Shop): orders, refunds, products and delivery. Use what you remember about the shop. Be brief and friendly, and remember what a customer tells you. If asked about A3T itself, say you are an agent running on A3T and that the person who made you can change your instructions in the console under Agents." } },
+          { fn: "governed", from: { kind: "template", id: "tmpl_a3t_agent" }, mode: "template",
+            values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm, mcp_servers: [($n + "/mcp_" + $u + "_deepwiki")],
+              system_prompt: "You are Governed, a research agent with DeepWiki (a public MCP server) that reads the documentation of public GitHub repositories. Read the wiki structure, then the pages you need, and answer from them. Your organisation's policy does not let you use DeepWiki's ask_wiki_question tool: if it is refused, say so and read the pages instead." } },
+          { fn: "ops", from: { kind: "agent", id: ("agent_" + $u + "_governed") }, mode: "inherit",
+            values: { system_prompt: "You are Ops, a support engineer's assistant. You inherit from the Governed agent: the same DeepWiki tools and the same tool policy. Help with questions about open-source projects the shop's systems use (for example modelcontextprotocol/servers) by reading their DeepWiki pages." } },
+          { fn: "procedures", from: { kind: "template", id: "tmpl_a3t_agent" }, mode: "template",
+            values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm,
+              memory_config: { working: { read: true, write: true }, episodic: { read: true, write: true }, semantic: { read: true }, procedural: { read: true } },
+              system_prompt: "You are Procedures, an Acme Shop agent that follows the shop's procedures. Known requests (order status, refunds) are answered by procedure flows without you. You handle the exceptions: when a procedure can't finish (no order number, an unknown order) or nothing matches, help the customer yourself." } } ] }
+    export:
+      as: '${ $context + . }'
+- demo-existing:
+    call: lancedb
+    with:
+      operation: query
+      table: agent_configs
+      filter: namespace = "${ $context._handle }-demo"
+      limit: 50
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '${ $context + {_had: ([.[] | .name] // [])} }'
+- demo-agents:
+    for:
+      each: _sp
+      in: '${ $context._specs }'
+      do:
+      - demo-agent:
+          if: '${ ($context._had | index("agent_" + $context._nsu + "_" + $_sp.fn)) == null }'
+          try:
+            do:
+            # The loop's item, kept where the subflow's input can read it.
+            - demo-agent-spec:
+                set:
+                  _cur: '${ $_sp }'
+                export:
+                  as: '${ $context + {_cur: ._cur} }'
+            - demo-agent-create:
+                run:
+                  workflow:
+                    namespace: a3t
+                    name: flow_a3t_agent_control
+                    input:
+                      action: create
+                      org_id: org-default
+                      user_id: '${ $context._me }'
+                      name: '${ $context._cur.fn }'
+                      project: '${ $context._ns }'
+                      from: '${ $context._cur.from }'
+                      mode: '${ $context._cur.mode }'
+                      agent_mode: session
+                      values: '${ $context._cur.values }'
+                      resource_bindings: '${ if $context._cur.values.llm_resource then {llm: $context._cur.values.llm_resource} else {} end }'
+          catch:
+            do:
+            - demo-agent-failed:
+                set:
+                  _problems: '${ ($context._problems // []) + [$_sp.fn + " agent: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+                export:
+                  as: '${ $context + {_problems: ._problems} }'
+# The governed agent's tool policy (forbid-only: it narrows what the agent may do).
+- demo-policy:
+    if: '${ ($context._had | index("agent_" + $context._nsu + "_governed")) == null }'
+    try:
+      do:
+      - demo-policy-save:
+          call: registry
+          with:
+            operation: agent_policy
+            agent_id: '${ "agent_" + $context._nsu + "_governed" }'
+            policy: |
+              kind: a3t/policy
+              name: governed-tools
+              rules:
+                - cannot: [tools.ask_wiki_question]
+                  reason: Answers from DeepWiki's own model are not approved here; read the wiki pages (read_wiki_structure, read_wiki_contents) instead.
+          export:
+            as: '${ $context }'
+    catch:
+      do:
+      - demo-policy-failed:
+          set:
+            _problems: '${ ($context._problems // []) + ["governed policy: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+          export:
+            as: '${ $context + {_problems: ._problems} }'
+# What the agents know: shop facts as subject-predicate-object triples, so they
+# link into a graph (the Memory and Knowledge apps draw it).
+- demo-memory-plan:
+    set:
+      _facts: >-
+        ${ $context._nsu as $u | [
+          ["acme-shop", "Acme Shop", "sells", "Stride running shoes", "Acme Shop sells Stride running shoes."],
+          ["acme-rain-jacket", "Acme Shop", "sells", "Stride rain jacket", "Acme Shop sells the Stride rain jacket."],
+          ["stride-warranty", "Stride running shoes", "have warranty", "2 years", "Stride running shoes have a 2-year warranty."],
+          ["stride-brand", "Stride running shoes", "are made by", "Stride", "Stride running shoes are made by Stride."],
+          ["order-1042-item", "Order 1042", "contains", "Stride running shoes", "Order 1042 contains Stride running shoes."],
+          ["order-1042-carrier", "Order 1042", "ships with", "ParcelGo", "Order 1042 ships with ParcelGo."],
+          ["parcelgo-time", "ParcelGo", "delivers in", "3 working days", "ParcelGo delivers in 3 working days."],
+          ["refund-window", "Acme Shop", "accepts returns within", "30 days", "Acme Shop accepts returns within 30 days of delivery."],
+          ["support-hours", "Acme Shop", "has support hours", "9:00-17:00 CET", "Acme Shop support is open 9:00-17:00 CET."]
+        ] as $f
+        | [ ("helpdesk", "procedures") as $a | $f[] | { ns: ("agent_" + $u + "_" + $a), key: .[0], subject: .[1], predicate: .[2], object: .[3], content: .[4] } ]
+        | map(select(. as $x | $context._had | index($x.ns) == null)) }
+      _procs: >-
+        ${ $context._ns as $n | $context._nsu as $u | [
+          { key: "order-status-1", pattern: "where is my order", flow: ($n + "/flow_" + $u + "_order_status") },
+          { key: "order-status-2", pattern: "order status", flow: ($n + "/flow_" + $u + "_order_status") },
+          { key: "order-status-3", pattern: "when will my order arrive", flow: ($n + "/flow_" + $u + "_order_status") },
+          { key: "refund-1", pattern: "how do i get a refund", flow: ($n + "/flow_" + $u + "_refund") },
+          { key: "refund-2", pattern: "refund policy", flow: ($n + "/flow_" + $u + "_refund") },
+          { key: "refund-3", pattern: "return an item", flow: ($n + "/flow_" + $u + "_refund") }
+        ] | map(. + { ns: ("agent_" + $u + "_procedures"), steps: ["Run the procedure flow " + .flow] })
+          | map(select(. as $x | $context._had | index($x.ns) == null)) }
+    export:
+      as: '${ $context + . }'
+- demo-facts:
+    for:
+      each: _f
+      in: '${ $context._facts }'
+      do:
+      - demo-fact:
+          try:
+            do:
+            - demo-fact-store:
+                call: adb
+                with:
+                  query: '${ "STORE INTO SEMANTIC (key = " + ($_f.key | tojson) + ", subject = " + ($_f.subject | tojson) + ", predicate = " + ($_f.predicate | tojson) + ", object = " + ($_f.object | tojson) + ", content = " + ($_f.content | tojson) + ", confidence = 0.9, source = \"demo\") NAMESPACE " + ($_f.ns | tojson) }'
+                  _resource: a3t/db_a3t_adb
+                export:
+                  as: '${ $context }'
+          catch:
+            do:
+            - demo-fact-failed:
+                set:
+                  # Already there (a set-up carried on after a stop): that is done, not a problem.
+                  _problems: '${ ($context._problems // []) + (((($context.error // {}) | .detail // .title // "failed") | tostring) as $e | if ($e | test("key_exists")) then [] else ["memory: " + $e] end) }'
+                export:
+                  as: '${ $context + {_problems: ._problems} }'
+- demo-procs:
+    for:
+      each: _p
+      in: '${ $context._procs }'
+      do:
+      - demo-proc:
+          try:
+            do:
+            - demo-proc-store:
+                call: adb
+                with:
+                  query: '${ "STORE INTO PROCEDURAL (key = " + ($_p.key | tojson) + ", pattern = " + ($_p.pattern | tojson) + ", flow = " + ($_p.flow | tojson) + ", steps = " + ($_p.steps | tojson) + ", source = \"demo\") NAMESPACE " + ($_p.ns | tojson) }'
+                  _resource: a3t/db_a3t_adb
+                export:
+                  as: '${ $context }'
+          catch:
+            do:
+            - demo-proc-failed:
+                set:
+                  # Already there (a set-up carried on after a stop): that is done, not a problem.
+                  _problems: '${ ($context._problems // []) + (((($context.error // {}) | .detail // .title // "failed") | tostring) as $e | if ($e | test("key_exists")) then [] else ["procedures: " + $e] end) }'
+                export:
+                  as: '${ $context + {_problems: ._problems} }'
+# A branch of the helpdesk: the same agent, trying shorter answers, with a
+# memory of its own (what is learned on the branch stays there until merged).
+- demo-branch:
+    if: '${ ($context._had | index("agent_" + $context._nsu + "_helpdesk")) == null }'
+    try:
+      do:
+      - demo-branch-make:
+          call: registry
+          with:
+            operation: agent_branch
+            agent_id: '${ "agent_" + $context._nsu + "_helpdesk" }'
+            name: shorter-answers
+          export:
+            as: '${ $context }'
+      - demo-branch-fact:
+          call: adb
+          with:
+            query: '${ "STORE INTO SEMANTIC (key = \"style\", subject = \"Helpdesk\", predicate = \"answers in\", object = \"one sentence\", content = \"On this branch Helpdesk answers in one sentence.\", confidence = 0.9, source = \"demo\") NAMESPACE " + (("agent_" + $context._nsu + "_helpdesk@shorter-answers") | tojson) }'
+            _resource: a3t/db_a3t_adb
+          export:
+            as: '${ $context }'
+    catch:
+      do:
+      - demo-branch-failed:
+          set:
+            _problems: '${ ($context._problems // []) + ["helpdesk branch: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+          export:
+            as: '${ $context + {_problems: ._problems} }'
+# Done: the guided path starts at its first step. With a problem, the record
+# stays at "setup" and the next start tries again.
+- finish:
+    switch:
+    - problems:
+        when: '${ ($context._problems // []) | length > 0 }'
+        then: unfinished
+    - default:
+        then: record
+- unfinished:
+    set:
+      ok: false
+      error: '${ "Your demo project is not complete yet; it will be finished at your next sign-in (" + ($context._problems | join("; ")) + ")." }'
+      onboarding:
+        user_id: '${ $context._me }'
+        handle: '${ $context._handle }'
+        project: '${ $context._handle + "-demo" }'
+        step: setup
+    then: end
+- record:
+    call: lancedb
+    with:
+      operation: update
+      table: onboarding
+      filter: user_id = "${ $context._me }"
+      values:
+        step: welcome
+      _resource: a3t/db_a3t_platform
+- done:
+    set:
+      ok: true
+      created: true
+      seeded: '${ ($context._seeded // {}).added // [] }'
+      onboarding:
+        user_id: '${ $context._me }'
+        handle: '${ $context._handle }'
+        project: '${ $context._handle + "-demo" }'
+        step: welcome
+    then: end

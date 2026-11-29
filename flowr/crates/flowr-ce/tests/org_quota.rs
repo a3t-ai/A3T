@@ -44,7 +44,7 @@ async fn runs_over_an_orgs_quota_are_refused_at_admission() {
     let dir = tempfile::tempdir().unwrap();
     let storage = flowr_ce::init_storage(dir.path().to_str().unwrap()).await.unwrap();
     let db_path = dir.path().join("platform.lance");
-    storage.resources().create(Resource::new("a3t-platform-db", "lancedb", json!({ "db_path": db_path.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
+    storage.resources().create(Resource::new("db_a3t_platform", "lancedb", json!({ "db_path": db_path.to_str().unwrap() })).with_namespace("a3t")).await.unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../a3t/backend/flows");
     for f in ["system/a3t_base.yaml", "system/a3t_error_handler.yaml", "system/a3t_projects_install.yaml", "a3t/a3t_profile.yaml", "a3t/a3t_orgs.yaml", "a3t/a3t_projects.yaml"] {
         storage.workflows().register(WorkflowRecord::from_yaml(&std::fs::read_to_string(root.join(f)).unwrap()).unwrap()).await.unwrap();

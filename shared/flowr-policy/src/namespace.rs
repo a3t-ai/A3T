@@ -44,6 +44,13 @@ pub trait NamespaceGuard: Send + Sync {
     /// What `principal` may do in `namespace`.
     async fn access(&self, principal: &Principal, namespace: &str) -> NsAccess;
 
+    /// Whether `namespace` is a personal project that `principal` owns: their
+    /// own space, where they may also write its Cedar policies (which apply to
+    /// calls touching that project only, under the baseline).
+    async fn owns_personal(&self, _principal: &Principal, _namespace: &str) -> bool {
+        false
+    }
+
     /// A namespace the platform itself owns (`a3t`, `system`): readable by
     /// everyone signed in, its own flows run by anyone, its runs private to who
     /// ran them.

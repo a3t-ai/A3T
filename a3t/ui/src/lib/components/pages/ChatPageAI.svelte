@@ -35,7 +35,7 @@
   import {
     artifactFor, openChatArtifact, setArtifactRevision, paneMessageFor, takePaneMessage, type ChatArtifact,
   } from '$lib/stores/chatArtifact.svelte.ts';
-  import { activeUiContext, redactSecrets, restoreSecrets, getActiveItem } from '$lib/stores/activeItem.svelte.ts';
+  import { activeUiContext, chatContext, redactSecrets, restoreSecrets, getActiveItem } from '$lib/stores/activeItem.svelte.ts';
 
   /// Docked: the Chat face of the shell's middle stack, beside whatever Details
   /// shows. Its conversation is the shell's (layout store), not the URL's, so
@@ -185,7 +185,9 @@
   });
 
   let messagesEl = $state<HTMLDivElement>();
-  let agents = $state<{ id: string; name: string; llm: string; target: string; ep_path: string; system_default: boolean; enabled_tools?: string[]; mcp_servers?: string[] }[]>([]);
+  let agents = $state<{ id: string; name: string; llm: string; target: string; ep_path: string; system_default: boolean; status: string; enabled_tools?: string[]; mcp_servers?: string[] }[]>([]);
+  /// The A3T assistant: who the chat talks to unless someone picks another agent.
+  const ASSISTANT = 'agent_a3t_assistant';
   let selectedAgent = $state<string>(loadLS<string>(LS_AGENT, ''));
   let sessionId = $state<string>('');
 
@@ -273,7 +275,9 @@
         const text = (last?.parts ?? [])
           .filter((p: any) => p.type === 'text').map((p: any) => p.text).join('');
         const a = agents.find(x => x.id === selectedAgent);
-        const ui = openArtifact
+        // Every turn says where the person is (org, project, recent work), and
+        // what is open: the artifact here, or the app's active item.
+        const ui = chatContext(openArtifact
           ? {
               kind: openArtifact.kind,
               name: `${openArtifact.namespace}/${openArtifact.name}`,
@@ -292,7 +296,7 @@
             }
           // Beside an app (the Chat face), the app's active item: its app,
           // the item, and its config as edited, unsaved changes included.
-          : docked ? activeUiContext() : undefined;
+          : docked ? activeUiContext() : undefined);
         return {
           body: {
             message: text,
@@ -451,6 +455,7 @@
       target: r.target ?? '',
       ep_path: r.ep_path ?? '',
       system_default: !!r.system_default,
+      status: String(r.status ?? ''),
       // Left UNDEFINED when the agent has no tool restriction, rather than
       // coerced to []. The two mean different things now: undefined is "never
       // configured" (not narrowed), [] is "configured down to nothing" (every
@@ -459,11 +464,15 @@
       enabled_tools: Array.isArray(r.enabled_tools) ? r.enabled_tools : undefined,
       mcp_servers: mcpServerRefs(r.mcp_servers ?? variablesOf(r).mcp_servers, r.namespace),
     }));
-    const fallback = (agents.find(a => a.system_default) ?? agents[0])?.id ?? '';
+    // The A3T assistant unless an agent is marked as the default; never a
+    // blocked agent (it takes no calls), and only then the first that answers.
+    const usable = agents.filter(a => a.status !== 'blocked');
+    const fallback = (usable.find(a => a.system_default) ?? usable.find(a => a.id === ASSISTANT) ?? usable[0])?.id ?? '';
     if (!canPickAgent) {
       agents = agents.filter(a => a.id === fallback);
       selectedAgent = fallback;
-    } else if (!selectedAgent && agents.length > 0) {
+    } else if (agents.length > 0 && !agents.some(a => a.id === selectedAgent)) {
+      // None chosen yet, or the one remembered on this browser is gone.
       selectedAgent = fallback;
     }
   }

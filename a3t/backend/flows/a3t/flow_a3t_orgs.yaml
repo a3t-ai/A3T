@@ -2,7 +2,8 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_orgs
-  version: 1.4.3
+  version: 1.4.4
+  title: Organisations
   metadata:
     description: >
       Organisations and their members. A user is independent and can be in
@@ -58,7 +59,7 @@ do:
       operation: query
       table: orgs
       limit: 1000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     # One row per org id: an install that seeded twice has duplicates; the
     # oldest row is the org.
     export:
@@ -69,7 +70,7 @@ do:
       operation: query
       table: org_members
       limit: 10000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_members: .}'
 # Who may change each org's identity (org_governance.identity_lock: "security"
@@ -80,7 +81,7 @@ do:
       operation: query
       table: org_governance
       limit: 10000
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_gov: .}'
 # Every org with its members and the caller's role in it; a non-superadmin
@@ -178,7 +179,7 @@ do:
       table: profiles
       filter: handle = "${ $context._args.org }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_taken_profile: .}'
 - create-free:
@@ -201,7 +202,7 @@ do:
         settings: '{}'
         created_at: '${ now | todate }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 # The superadmin who creates an org is its first admin.
 - creator-admin:
     call: lancedb
@@ -217,7 +218,7 @@ do:
         role: admin
         added_by: '${ $context._me }'
         created_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - created:
     set:
       ok: true
@@ -255,7 +256,7 @@ do:
       table: projects
       filter: owner_id = "${ $context._target.id }"
       limit: 1
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
     export:
       as: '{_owned: .}'
 - delete-empty:
@@ -276,14 +277,14 @@ do:
       operation: delete
       table: org_members
       filter: org_id = "${ $context._target.id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - delete-org:
     call: lancedb
     with:
       operation: delete
       table: orgs
       filter: id = "${ $context._target.id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - deleted:
     set:
       ok: true
@@ -327,7 +328,7 @@ do:
       operation: delete
       table: org_members
       filter: id = "${ $context._target.id + ":" + $context._args.user_id }"
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - member-route:
     switch:
     - removing:
@@ -349,7 +350,7 @@ do:
         role: '${ $context._args.role }'
         added_by: '${ $context._me }'
         created_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - member-done:
     set:
       ok: true
@@ -388,7 +389,7 @@ do:
       values:
         settings: '${ ((($context._target.settings // "{}") | fromjson) + { quota: { max_active_runs: $context._args.max_active_runs } }) | tojson }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - quota-done:
     set:
       ok: true
@@ -423,7 +424,7 @@ do:
       values:
         settings: '${ ((($context._target.settings // "{}") | fromjson) + { runtime: $context._args.runtime }) | tojson }'
         updated_at: '${ now | todate }'
-      _resource: a3t/a3t-platform-db
+      _resource: a3t/db_a3t_platform
 - runtime-done:
     set:
       ok: true
