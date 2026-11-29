@@ -27,4 +27,4 @@ only) becomes an owner file. No compatibility shims (vc-dev only).
 | PL-5 | UI: PolicyView (Rules/Changes/Settings/Files) extracted from OrgSecurity, props: key, project?, agent? | done (29 Nov, 785a3f1) |
 | PL-6 | UI: org, project, agent, baseline items all open PolicyView; Cedar "New policy" → New rule at the level | done (29 Nov, 785a3f1) |
 | PL-7 | Migrate qa-operator-support/no-flow-deletes to a file; remove raw Cedar authoring from the UI | done (29 Nov: qa-operator/policies/no-flow-deletes.yaml on vc-dev, Cedar resource deleted) |
-| PL-8 | Build, roll flowr to vc-dev, screenshot every level × tab at 844/1440/1920 | |
+| PL-8 | Build, roll flowr to vc-dev, screenshot every level × tab at 844/1440/1920 | done (29 Nov: flowr ee-pl2 on vc-dev; screenshots every level × tab) |

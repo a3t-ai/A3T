@@ -54,7 +54,7 @@
   const ruleCountIn = (p: string) => rulesOf(parse(files?.files.find((f) => f.path === p)?.content ?? '')).length;
 
   // ── Words ──
-  const say = $derived(sentence(r, label));
+  const say = $derived(sentence(r, label, { agent: !!agent, owner: who_ }));
   const notCov = $derived(notCovered(r, roles));
   const later = $derived(problems(r));
   const networks = $derived((files?.files ?? []).filter((f) => f.path.startsWith('networks/')).map((f) => parse(f.content)?.name).filter(Boolean) as string[]);

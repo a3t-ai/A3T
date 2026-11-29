@@ -390,13 +390,13 @@
           </div>
         {/if}
         <div class="card">
-          <div class="card-head"><h3>2 · Files</h3><span>{files ? `${enforcedNow} of ${files.files.length} enforced · for ${files.projects.length} project${files.projects.length === 1 ? '' : 's'}` : ''}</span><span class="grow"></span>{#if files?.files.length}<button class="btn2" onclick={() => openInStudio('policy', studioKey, files!.files[0].path)}>Open in Studio</button>{/if}</div>
+          <div class="card-head"><h3>2 · Files</h3><span>{!files ? '' : agent ? `its own file${files.files.length > 1 ? ` and ${files.files.length - 1} inherited` : ''} · always on` : `${enforcedNow} of ${files.files.length} enforced · for ${files.projects.length} project${files.projects.length === 1 ? '' : 's'}`}</span><span class="grow"></span>{#if files?.files.length}<button class="btn2" onclick={() => openInStudio('policy', studioKey, files!.files[0].path)}>Open in Studio</button>{/if}</div>
           {#if files?.files.length}
             {#if fileOps}<div class="acts"><button class="btn2 quiet" disabled={!!busy} onclick={() => pickAll(true)}>Enforce all</button><button class="btn2 quiet" disabled={!!busy} onclick={() => pickAll(false)}>Enforce none</button></div>{/if}
             <ul class="olist">
               {#each files.files as f (f.path)}
                 <li class="frow" class:off={!picked[f.path]}>
-                  <label class="fpick"><input type="checkbox" bind:checked={picked[f.path]} disabled={!fileOps || !!busy} aria-label="Enforce {f.path}" /></label>
+                  <label class="fpick">{#if !agent}<input type="checkbox" bind:checked={picked[f.path]} disabled={!fileOps || !!busy} aria-label="Enforce {f.path}" />{/if}</label>
                   <button class="link mono" onclick={() => openFileInStudio(f.path)} title="Edit in Studio">{f.path}</button>
                   <span class="fkind"><button class="lnk2" onclick={() => (openFile = openFile === f.path ? '' : f.path)} aria-expanded={openFile === f.path}>{openFile === f.path ? 'hide' : 'show'}</button> · {KIND_LABEL[f.kind] ?? f.kind} · <span class="mono">{savedVersion(f.version)}</span></span>
                   <span class="fstate" class:on={f.enforced !== false}>{f.enforced !== false ? 'enforced' : (f as any).shadow ? 'shadow' : 'off'}</span>

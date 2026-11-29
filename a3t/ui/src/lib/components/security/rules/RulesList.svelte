@@ -35,7 +35,7 @@
       rulesOf(y).forEach((r, i) => {
         const raw = y.rules?.[i];
         out.push({ path: f.path, index: i, id: `${agent ? `${(f as any).project ?? ""}/` : `${org}/`}${y.name}/r${i + 1}`, projects: ps, where, state, raw: !r,
-          say: r ? sentence(r, label) : (raw?.reason ? `${raw.reason}` : 'A rule this page can\'t show') });
+          say: r ? sentence(r, label, { agent: !!agent, owner: who_ }) : (raw?.reason ? `${raw.reason}` : 'A rule this page can\'t show') });
       });
       if (y?.cedar) out.push({ path: f.path, index: -1, id: `${org}/${y.name}/cedar`, projects: ps, where, state, raw: true, say: 'Cedar written by hand (expert block)' });
     }
@@ -134,4 +134,5 @@
   .file { font-size: 11px; color: var(--text-4); margin-top: 2px; }
   .num { white-space: nowrap; }
   @container details (max-width: 700px) { th:nth-child(2), td:nth-child(2) { display: none; } }
+  @container details (max-width: 520px) { th:nth-child(4), td:nth-child(4) { display: none; } }
 </style>
