@@ -2583,9 +2583,9 @@ async fn call_mcp_tool(
 ///
 /// Only what the agent is bound to (Q2): its declared tools and tool flows, and
 /// the tools of its own MCP servers — narrowed to its `enabled_tools` when it has
-/// that list, and without the tools policy refuses it outright (calling one could
-/// only fail). Each remaining tool says on its description what a call will need
-/// (an approval, say), because the model reads that when it picks the tool.
+/// that list. Each tool says on its description what a call will meet (an
+/// approval, or the rule that forbids it, so the agent can quote it — UAT V8),
+/// because the model reads that when it picks the tool.
 async fn gather_tools(
     http_client: &reqwest::Client,
     storage: &Arc<dyn StorageBackend>,
@@ -2655,16 +2655,13 @@ async fn gather_tools(
 
     // Say, on the tool itself, what will happen if it is called (a sentence in the
     // system prompt was reasoned past; the description is read at the moment the
-    // tool is chosen). A tool policy refuses outright is not offered at all.
+    // tool is chosen). A tool policy forbids stays listed, labelled with the rule
+    // that forbids it (UAT V8): the agent can say what stopped it and quote the
+    // rule, and the refusal is on the record (tool_permission logs it).
     let mut offered = Vec::with_capacity(all_tools.len());
     for mut t in all_tools {
         let Some(name) = t.get("name").and_then(|v| v.as_str()).map(str::to_string) else { continue };
         let perm = flowr_mcp_core::tool_permission(agent_principal, session_id, &name, ceiling.clone()).await;
-        if matches!(perm, flowr_mcp_core::ToolPermission::Denied) {
-            debug!(tool = %name, "not offered: policy refuses it");
-            tool_server.remove(&name);
-            continue;
-        }
         if let Some(hint) = perm.hint() {
             let d = t.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
             t["description"] = Value::String(if d.is_empty() { hint.to_string() } else { format!("{d} {hint}") });
