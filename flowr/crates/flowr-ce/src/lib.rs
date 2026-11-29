@@ -2668,8 +2668,14 @@ async fn mcp_create_agent(
         Ok(i) => i,
         Err(e) => return CallToolResult::error(e),
     };
+    // The tool's own gate (write on the project) is the decision. The control
+    // flow's steps are platform machinery (its record writes): run them as the
+    // person the agent acts for, with no more than the agent's roles, as the
+    // console's Agents › New does — not as the agent, which the baseline keeps
+    // from writing data itself (UAT V1).
+    let actor = person_for(principal);
     let r = flowr_mcp_core::tools::dispatch_tool_call(
-        storage.as_ref(), principal, "execute_flow",
+        storage.as_ref(), &actor, "execute_flow",
         Some(json!({ "namespace": "a3t", "name": "flow_a3t_agent_control", "input": input })),
     ).await;
     let text = r.content.iter()
@@ -2684,6 +2690,18 @@ async fn mcp_create_agent(
             text.lines().find(|l| l.contains("Status")).unwrap_or("no status").trim()));
     };
     CallToolResult::json(created_agent_result(&out))
+}
+
+/// The person an agent acts for, with no more than the agent's own roles (its
+/// ceiling already narrowed them); anyone else is themselves.
+fn person_for(principal: &Principal) -> Principal {
+    match principal {
+        Principal::Agent { on_behalf_of: Some(user), roles, memory_branch, session, .. } => Principal::Human {
+            user_id: user.clone(), roles: roles.clone(), memory_branch: memory_branch.clone(),
+            impersonated_by: None, session: session.clone(),
+        },
+        p => p.clone(),
+    }
 }
 
 /// The control flow's input for a `create_agent` call. Only what the tool
@@ -3475,6 +3493,22 @@ mod webhook_signature_tests {
 #[cfg(test)]
 mod agent_tool_tests {
     use super::*;
+
+    #[test]
+    fn create_agent_runs_the_control_flow_as_the_person_with_the_agents_roles() {
+        let agent = Principal::Agent { agent_id: flowr_policy::AgentId("agent_a3t_assistant".into()), on_behalf_of: Some("jay".into()),
+            flow_id: None, roles: vec!["Viewer".into()], owner: None, memory_branch: None, session: None, via: vec![], project: None };
+        match person_for(&agent) {
+            Principal::Human { user_id, roles, impersonated_by, .. } => {
+                assert_eq!(user_id, "jay");
+                assert_eq!(roles, vec!["Viewer".to_string()], "never more than the agent carried");
+                assert!(impersonated_by.is_none());
+            }
+            p => panic!("expected the person, got {p:?}"),
+        }
+        let svc = Principal::service("svc");
+        assert!(matches!(person_for(&svc), Principal::Service { .. }), "anyone else is themselves");
+    }
 
     #[test]
     fn create_agent_passes_the_template_as_given_to_the_control_flow() {
