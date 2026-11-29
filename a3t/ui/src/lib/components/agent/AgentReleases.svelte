@@ -1,5 +1,5 @@
 <script lang="ts">
-  /// Releases — where it runs, its versions and its branches. A version is a
+  /// Releases — where it runs, its versions and its branches, and its tests. A version is a
   /// snapshot: its template version and a tag on its memory. A branch is a copy of
   /// its memory to try changes on: merged back when only procedures changed and
   /// nothing conflicts, or promoted to a new agent (evolve). Both are FlowR's
@@ -11,6 +11,7 @@
   import { factsOf, forksOf, envOf, ago, agentName, type AgentRec, type TemplateRec } from './agentData';
   import type { AgentLive } from './agentLive.svelte';
   import AgentTryIt from './AgentTryIt.svelte';
+  import AgentTests from './AgentTests.svelte';
 
   let { agent, templates, allAgents, live, canEdit, onopen, onmade, onchanged, notDeployed, branchForm = $bindable(false) }: {
     agent: AgentRec & { created_at?: string };
@@ -252,6 +253,8 @@
       {/each}
     </ul>
   {/if}
+
+  <AgentTests {agent} {branches} version={versions?.[0]?.version ?? null} {canEdit} />
 
   <h4>Forks <span class="count">{forks.length}</span></h4>
   <ul class="list">
