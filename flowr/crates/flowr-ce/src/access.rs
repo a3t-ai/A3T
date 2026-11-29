@@ -7,8 +7,10 @@
 //! server refuses what the dash hides. FlowR EE installs it when policy is
 //! enforcing (`install`); CE keeps allow-all.
 //!
-//! - A personal project: its owner; members by role; superadmin reads it unless
-//!   it is private.
+//! - A personal project: its owner; members by role; the admins and security
+//!   admins of its owner's org read it (a personal space is part of its owner's
+//!   org); superadmin writes, as everywhere; platform SecurityAdmin reads every
+//!   project (29 Nov 2026 role order).
 //! - An org project: members by role; the org's admins write, its security
 //!   admins read; every org member reads it unless it is private; superadmin.
 //! - A namespace from before projects (`default`, …): org `default`'s.
@@ -131,6 +133,15 @@ impl Snapshot {
         self.contacts.get(user).cloned()
     }
 
+    /// Is `user` an admin or security admin of an org that `owner` belongs to
+    /// (the org a personal space is part of)? An owner in no org: nobody but
+    /// SuperAdmin oversees their space.
+    fn oversees_personal(&self, owner: &str, user: &str) -> bool {
+        self.org_roles.iter()
+            .filter(|((_, u), _)| u == owner)
+            .any(|((org, _), _)| matches!(self.org_role(org, user), Some("admin" | "securityadmin")))
+    }
+
     fn org_role(&self, org_id: &str, user: &str) -> Option<&str> {
         self.org_roles.get(&(org_id.to_string(), user.to_string())).map(String::as_str)
     }
@@ -194,12 +205,14 @@ impl Snapshot {
         };
         let member = p.members.iter().find(|(id, _)| id == user).map(|(_, r)| by_role(r));
         let own = if p.owner_kind == "user" {
-            if p.owner_id == user {
+            if p.owner_id == user || super_ {
                 NsAccess::Write
-            } else if p.private {
-                member.unwrap_or(NsAccess::None)
+            } else if self.oversees_personal(&p.owner_id, user) {
+                // A personal space is part of its owner's org: that org's admins
+                // and security admins see it.
+                member.unwrap_or(NsAccess::None).max(NsAccess::Read)
             } else {
-                member.unwrap_or(if super_ { NsAccess::Read } else { NsAccess::None })
+                member.unwrap_or(NsAccess::None)
             }
         } else {
             let org = match self.org_role(&p.owner_id, user) {
@@ -275,16 +288,23 @@ impl Snapshot {
             let a = match r.access.as_deref()? { "write" => Write, "run" => Run, "read" => Read, _ => return None };
             Some((r.id.as_str(), a))
         };
-        let is_member = |u: &str| p.members.iter().any(|(id, _)| id == u);
         for (id, role) in &p.members {
             if let Some((cap, a)) = by_role(role) { push(&mut people, id, cap, a); }
         }
         if p.owner_kind == "user" {
             push(&mut people, &p.owner_id, "owner", Write);
-            // A member's role is what they have; SuperAdmin reads a personal
-            // project only when it is not private and they are not a member.
-            if !p.private {
-                for s in supers.iter().filter(|s| !is_member(s)) { push(&mut people, s, "superadmin", Read); }
+            // SuperAdmin does everything, in personal spaces too.
+            for s in supers { push(&mut people, s, "superadmin", Write); }
+            // A personal space is part of its owner's org: its admins and security admins see it.
+            let owner_orgs: Vec<String> = self.org_roles.keys().filter(|(_, u)| *u == p.owner_id).map(|(o, _)| o.clone()).collect();
+            for o in owner_orgs {
+                for (u, r) in org_rows(&o) {
+                    match r.as_str() {
+                        "admin" => push(&mut people, &u, "org-admin", Read),
+                        "securityadmin" => push(&mut people, &u, "org-securityadmin", Read),
+                        _ => {}
+                    }
+                }
             }
         } else {
             for (u, r) in org_rows(&p.owner_id) {
@@ -573,7 +593,7 @@ mod route_tests {
         assert!(d.people.iter().any(|p| p.user == "carl" && p.capacity == "org-member"));
         assert_eq!(d.groups, vec![GroupRoute { group: "org:globex".into(), capacity: "exposed", access: "run" }]);
         assert_eq!(s.routes("sys-guards", &[]).groups.len(), 1, "system exposes to a3t only");
-        assert_eq!(s.routes("ann-orders", &["root".to_string()]).people.iter().filter(|p| p.user == "root").count(), 1, "a member's role, not SuperAdmin's read");
+        assert!(s.routes("ann-orders", &["root".to_string()]).people.iter().any(|p| p.user == "root" && p.capacity == "superadmin" && p.access == "write"), "SuperAdmin does everything, as well as any member role");
     }
 
     #[test]
@@ -705,7 +725,11 @@ impl NamespaceGuard for ProjectGuard {
             return NsAccess::None; // an agent acting for no one
         };
         let su = is_superadmin(principal);
-        let has = self.snapshot_for(Some(namespace)).await.decide(user, su, namespace);
+        // Platform SecurityAdmin looks after every project's policies, rules and
+        // keys (29 Nov 2026), so it reads every project.
+        let sec = principal.roles().iter().any(|r| r == flowr_policy::roles::SECURITY_ADMIN);
+        let floor = if sec { NsAccess::Read } else { NsAccess::None };
+        let has = self.snapshot_for(Some(namespace)).await.decide(user, su, namespace).max(floor);
         // Less than write in a project, on a snapshot over a second old: it may
         // predate a change made on another pod (each pod drops only its own
         // snapshot on a write) — re-read once and decide again. At most every
@@ -714,7 +738,7 @@ impl NamespaceGuard for ProjectGuard {
             let old = self.snapshot.read().unwrap().0.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
             if old && self.retry_unknown(&format!("{user}\u{1f}{namespace}")) {
                 invalidate();
-                return self.snapshot_for(Some(namespace)).await.decide(user, su, namespace);
+                return self.snapshot_for(Some(namespace)).await.decide(user, su, namespace).max(floor);
             }
         }
         has
@@ -863,6 +887,27 @@ mod tests {
     }
 
     #[test]
+    fn a_personal_space_is_part_of_its_owners_org() {
+        let s = Snapshot::from_rows(
+            &[json!({ "namespace": "carl-notes", "owner_kind": "user", "owner_id": "carl", "private": "true", "members": "[]" })],
+            &[
+                json!({ "org_id": "org-acme", "user_id": "bob", "role": "admin" }),
+                json!({ "org_id": "org-acme", "user_id": "carl", "role": "member" }),
+                json!({ "org_id": "org-acme", "user_id": "sec", "role": "securityadmin" }),
+                json!({ "org_id": "org-acme", "user_id": "dan", "role": "member" }),
+                json!({ "org_id": "org-globex", "user_id": "gil", "role": "admin" }),
+            ],
+            &[json!({ "id": "org-acme", "slug": "acme" })],
+        );
+        assert_eq!(s.decide("bob", false, "carl-notes"), NsAccess::Read, "its owner's org admin sees it, private or not");
+        assert_eq!(s.decide("sec", false, "carl-notes"), NsAccess::Read, "and its org security admin");
+        assert_eq!(s.decide("dan", false, "carl-notes"), NsAccess::None, "not another member");
+        assert_eq!(s.decide("gil", false, "carl-notes"), NsAccess::None, "not another org's admin");
+        assert_eq!(s.decide("root", true, "carl-notes"), NsAccess::Write, "SuperAdmin does everything");
+        assert_eq!(snap().decide("bob", false, "ann-orders"), NsAccess::None, "an owner in no org: SuperAdmin only");
+    }
+
+    #[test]
     fn exposed_projects_let_their_audience_read_clone_and_run() {
         let s = Snapshot::from_rows(
             &[
@@ -935,8 +980,8 @@ mod tests {
     fn superadmin_platform_and_legacy() {
         let s = snap();
         assert_eq!(s.decide("root", true, "globex-x"), NsAccess::Write);
-        assert_eq!(s.decide("root", true, "ann-orders"), NsAccess::None, "private personal: owner only");
-        assert_eq!(s.decide("root", true, "ann-blog"), NsAccess::Read);
+        assert_eq!(s.decide("root", true, "ann-orders"), NsAccess::Write, "SuperAdmin does everything, private personal projects too");
+        assert_eq!(s.decide("root", true, "ann-blog"), NsAccess::Write);
         assert_eq!(s.decide("zed", false, "a3t"), NsAccess::Run);
         assert_eq!(s.decide("root", true, "a3t"), NsAccess::Write);
         assert_eq!(s.decide("dora", false, "default"), NsAccess::Write);

@@ -24,7 +24,13 @@ const HISTORY_COLUMNS: [&str; 6] = ["agent_id", "version", "action", "policy", "
 /// An agent's limits are security: only its org's admins and security admins
 /// (or platform InfoSec) change them, not the project's writers whose agent it is.
 async fn may_change_policy(s: &dyn StorageBackend, principal: &Principal, row: &Value) -> Result<(), Response> {
-    if crate::org_policy::manages_org_security(s, principal, &col(row, "org_id")).await {
+    // Platform InfoSec, or the admins and security admins of the org whose
+    // project it is in (the project decides, not the org on the agent's row).
+    let org_id = match owner_of_row(s, row).await {
+        Some(o) => crate::org_policy::org_id(s, &o).await.unwrap_or_else(|| col(row, "org_id")),
+        None => col(row, "org_id"),
+    };
+    if crate::org_policy::manages_org_security(s, principal, &org_id).await {
         return Ok(());
     }
     // An agent in a personal project: its owner looks after its policy (their own

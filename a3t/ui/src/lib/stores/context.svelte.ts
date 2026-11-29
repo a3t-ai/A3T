@@ -120,6 +120,8 @@ export function canWriteIn(ns: string | undefined | null): boolean {
   // server refuses its writes the same way).
   if (getSession()?.user?.role === 'viewer') return false;
   const superadmin = getSession()?.user?.role === 'superadmin';
+  // SuperAdmin does everything, in every org and personal space (29 Nov 2026).
+  if (superadmin) return true;
   const orgRole = (h: string) => myOrgs.find((o) => o.handle === h)?.role ?? null;
   if (ns === 'a3t' || ns === 'system') return superadmin || orgRole(ns) === 'admin';
   const p = projects.find((x) => x.name === ns);

@@ -591,9 +591,9 @@ async fn key_owner(s: &dyn StorageBackend, principal: &Principal, id: &str) -> R
     Ok(row)
 }
 
-/// Reading and revoking keys: the project's writers, and platform InfoSec
-/// (SuperAdmin, SecurityAdmin), who look after every agent's keys. Making or
-/// rotating one stays with the project's writers: a key acts as its maker.
+/// An agent's keys: the project's writers, and platform InfoSec (SuperAdmin,
+/// SecurityAdmin), who look after every agent's keys and tokens (29 Nov 2026:
+/// SuperAdmin does everything; SecurityAdmin every policy, rule and key change).
 async fn key_keeper(s: &dyn StorageBackend, principal: &Principal, id: &str) -> Result<Value, Response> {
     if principal.roles().iter().any(|r| r == flowr_policy::roles::SUPER_ADMIN || r == flowr_policy::roles::SECURITY_ADMIN) {
         return agent_row(s, id).await;
@@ -613,7 +613,7 @@ async fn list_keys(State(s): St, p: P, Path(id): Path<String>) -> Response {
 async fn create_key(State(s): St, p: P, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
     both(async {
         let principal = who(p);
-        let row = key_owner(s.as_ref(), &principal, &id).await?;
+        let row = key_keeper(s.as_ref(), &principal, &id).await?;
         // ID-5: a key acts as its maker; while acting as someone (Act as) it
         // would act as them, so none is made.
         if let Some(by) = principal.impersonated_by() {
@@ -634,7 +634,7 @@ async fn create_key(State(s): St, p: P, Path(id): Path<String>, body: Option<Jso
 async fn rotate_key(State(s): St, p: P, Path((id, key_id)): Path<(String, String)>, body: Option<Json<Value>>) -> Response {
     both(async {
         let principal = who(p);
-        let row = key_owner(s.as_ref(), &principal, &id).await?;
+        let row = key_keeper(s.as_ref(), &principal, &id).await?;
         if let Some(by) = principal.impersonated_by() {
             return Err(err(StatusCode::FORBIDDEN, format!("no key is made while {by} acts as {}: sign in as yourself", principal.id())));
         }

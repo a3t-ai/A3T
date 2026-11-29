@@ -2,16 +2,18 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_projects
-  version: 1.2.1
+  version: 1.3.0
   title: Projects
   metadata:
     description: >
       Projects: a namespace owned by a user (<handle>-<project>) or an org
       (<org>-<project>), with members, rules and environments.
-      Visibility — a private personal project: its owner and the members they added; a personal one:
-      owner and members; an org project: its members and the org's admins and
-      security admins, plus every org member unless it is private. Superadmin
-      sees org projects and non-private personal ones. A project with an
+      Visibility (29 Nov 2026 role order) — SuperAdmin sees and changes every
+      project; platform SecurityAdmin sees every project (it looks after every
+      policy, rule and key). A personal project: its owner, the members they
+      added, and the admins and security admins of the owner's orgs (a personal
+      space is part of its owner's org). An org project: its members and the
+      org's admins and security admins, plus every org member unless it is private. A project with an
       exposure (policy.exposure: { audience: orgs | public, orgs: [...], kind })
       is also seen — read, clone, run — by that audience: as community, or
       shared / training from the platform orgs; the system org exposes to a3t only.
@@ -29,6 +31,7 @@ do:
     set:
       _me: '${ ($context._principal // {}).user }'
       _super: '${ (($context._principal // {}).roles // []) | index("SuperAdmin") != null }'
+      _secadm: '${ (($context._principal // {}).roles // []) | index("SecurityAdmin") != null }'
       # Viewer is read-only everywhere: no role that may change anything.
       _viewer: '${ (($context._principal // {}).roles // []) as $r | ["SuperAdmin", "SecurityAdmin", "Admin", "Operator"] | map(. as $x | $r | index($x) != null) | any | not }'
       _args: '${ . }'
@@ -65,6 +68,18 @@ do:
       _resource: a3t/db_a3t_platform
     export:
       as: '{_myorgs: .}'
+# A personal space is part of its owner's org: the admins and security admins
+# of an org see its members' personal projects. The members of the orgs I look after.
+- load-overseen:
+    call: lancedb
+    with:
+      operation: query
+      table: org_members
+      filter: '${ [ $context._myorgs[] | select(.role == "admin" or .role == "securityadmin") | .org_id ] as $ids | if ($ids | length) == 0 then "org_id = ''-''" else "org_id IN (" + ($ids | map("''" + . + "''") | join(", ")) + ")" end }'
+      limit: 10000
+      _resource: a3t/db_a3t_platform
+    export:
+      as: '{_overseen: ([ .[] | { user: .user_id, org: .org_id } ])}'
 - load-my-profile:
     call: lancedb
     with:
@@ -111,14 +126,18 @@ do:
                   # members they added (as the server's access guard does).
                   (if $p.owner_id == $context._me then "owner"
                    elif $mr != null then $mr
-                   elif $p.private == "true" then null
                    elif $context._super then "superadmin"
-                   else null end)
+                   elif $context._secadm then "security-admin"
+                   else ([ $context._overseen[] | select(.user == $p.owner_id) | .org as $o
+                           | ($context._myorgs | map(select(.org_id == $o)) | .[0].role) ] | map(select(. != null))
+                         | if index("admin") != null then "org-admin" elif index("securityadmin") != null then "org-securityadmin" else null end)
+                   end)
                 else
                   (if $mr != null then $mr
                    elif ($or == "admin" or $or == "securityadmin") then ("org-" + $or)
                    elif ($or != null and $p.private != "true") then "org-member"
                    elif $context._super then "superadmin"
+                   elif $context._secadm then "security-admin"
                    else null end)
                 end) as $own
              # Exposed to the caller: read, clone and run — shown as community,
@@ -131,8 +150,8 @@ do:
                  policy: (($p.policy // "{}") | fromjson),
                  environments: (($p.environments // "[]") | fromjson),
                  created_by: $p.created_by, created_at: $p.created_at, role: $role,
-                 can_admin: ($role == "owner" or $role == "org-admin"
-                             or ($role == "superadmin" and $p.owner_kind == "org")) } ] }
+                 can_admin: ($role == "owner" or $role == "superadmin"
+                             or ($role == "org-admin" and $p.owner_kind == "org")) } ] }
       _handle: '${ ($context._profile[0] // {}).handle }'
       _p: '${ ($context._args.namespace // "") as $ns | [ $context._projects[] | select(.namespace == $ns) ] | .[0] // null }'
     export:
