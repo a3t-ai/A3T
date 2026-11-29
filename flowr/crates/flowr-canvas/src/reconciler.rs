@@ -170,11 +170,20 @@ pub async fn reconcile_canvas(
         let session = if matches!(canvas.spec.lifecycle.session, SessionMode::Persistent) { "persistent" } else { "ephemeral" };
         // The runtime reads its flow from the shared registry, runs it once per
         // message on the canvas topic, and finds ADB through the runtime env.
-        let extra_env = [
+        // An agent's canvas (agentRef) serves that one agent: its messages are
+        // turns of the agent (`A3T_AGENT`), not agentless runs of its turn flow.
+        let agent = canvas.spec.agent_ref.rsplit_once('/').map(|(_, id)| id.to_string()).unwrap_or_default();
+        if !agent.is_empty() {
+            labels.insert("a3t.io/agent".into(), agent.clone());
+        }
+        let mut extra_env = vec![
             ("A3T_CANVAS", format!("{ns}/{name}")),
             ("A3T_FLOW", canvas.spec.flow_ref.clone()),
             ("A3T_SESSION_MODE", session.to_string()),
         ];
+        if !agent.is_empty() {
+            extra_env.push(("A3T_AGENT", agent));
+        }
         let (ready, fqdn) = apply_sandbox(
             &ctx.client, &ns, &sb_name, &image, operating_mode,
             &runtime_class, &node_selector, &extra_env, &labels, &owner,

@@ -2,11 +2,10 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: agent-template
-  version: '2.0.3'
-
+  version: '2.0.4'
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 use:
   functions:
     recallWorking:

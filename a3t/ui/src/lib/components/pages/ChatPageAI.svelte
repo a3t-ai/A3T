@@ -17,8 +17,8 @@
   import { DefaultChatTransport } from 'ai';
   import type { UIMessage } from '@ai-sdk/svelte';
   import { API_BASE } from '$lib/config';
-  import { execFlow, mcpCall, getAccessToken, fetchAgentHistory,
-           fetchChatSessions, fetchChatSession, deleteChatSession } from '$lib/services/api';
+  import { execFlow, mcpCall, getAccessToken, fetchAgentHistory, UI_AGENT, isAiChatSession,
+           fetchAiChatSessions, fetchChatSession, deleteChatSession } from '$lib/services/api';
   import { renderMarkdown } from '$lib/utils/markdown';
   import ArtifactWidget from '$lib/components/chat/ArtifactWidget.svelte';
   import ApprovalCard from '$lib/components/chat/ApprovalCard.svelte';
@@ -86,7 +86,9 @@
 
   // localStorage is a *cache* for instant paint and offline reads. The server's
   // owner-scoped session index is the record — see syncServerSessions().
-  let conversations = $state<Conv[]>(loadLS<Conv[]>(LS_CONV, []));
+  // Only AI Chat's own: a conversation this browser once held with a user's
+  // agent (before AI Chat always talked to the UI agent) is that agent's.
+  let conversations = $state<Conv[]>(loadLS<Conv[]>(LS_CONV, []).filter(c => !c.serverId || isAiChatSession(c.serverId)));
   let messagesById = $state<Record<string, UIMessage[]>>(loadLS<Record<string, UIMessage[]>>(LS_MSGS, {}));
   let inputValue = $state('');
   let inputEl = $state<HTMLTextAreaElement>();
@@ -185,13 +187,17 @@
   });
 
   let messagesEl = $state<HTMLDivElement>();
-  let agents = $state<{ id: string; name: string; llm: string; target: string; ep_path: string; system_default: boolean; status: string; enabled_tools?: string[]; mcp_servers?: string[] }[]>([]);
-  /// The A3T assistant: who the chat talks to unless someone picks another agent.
-  const ASSISTANT = 'agent_a3t_assistant';
-  let selectedAgent = $state<string>(loadLS<string>(LS_AGENT, ''));
+  let agents = $state<{ id: string; name: string; llm: string; target: string; ep_path: string; system_default: boolean; status: string; namespace: string; enabled_tools?: string[]; mcp_servers?: string[] }[]>([]);
+  /// The A3T UI agent: who the chat talks to unless a SuperAdmin picks another
+  /// platform agent.
+  const ASSISTANT = UI_AGENT;
+  // A platform agent picked earlier on this browser, else the UI agent — never
+  // a user's agent, and never none (loadAgents settles it once the list is in).
+  let selectedAgent = $state<string>(((a) => /^agent_(a3t|system)_[a-z0-9_]+$/.test(a) ? a : ASSISTANT)(loadLS<string>(LS_AGENT, '')));
   let sessionId = $state<string>('');
 
-  {
+  // Once, at mount: the initial values are what this reads (untracked).
+  untrack(() => {
     // A /chat/<session> URL is authoritative — it may name a conversation this
     // browser has not seen, which then rehydrates from the server transcript.
     // A bare `/chat` is the LANDING state: a centred composer and no session at
@@ -208,7 +214,7 @@
         conversations = conversations.map(c => ({ ...c, active: c.id === fromUrl }));
       }
     }
-  }
+  });
 
   /// No session in the URL — show the centred composer, create nothing yet.
   const landing = $derived(!sessionId);
@@ -263,7 +269,7 @@
   };
 
   const chat = new Chat({
-    messages: sessionId ? (messagesById[sessionId] ?? [greetingMsg()]) : [],
+    messages: untrack(() => sessionId ? (messagesById[sessionId] ?? [greetingMsg()]) : []),
     transport: new DefaultChatTransport({
       api: `${API_BASE}/chat`,
       headers: (): Record<string, string> => {
@@ -456,6 +462,7 @@
       ep_path: r.ep_path ?? '',
       system_default: !!r.system_default,
       status: String(r.status ?? ''),
+      namespace: String(r.namespace ?? ''),
       // Left UNDEFINED when the agent has no tool restriction, rather than
       // coerced to []. The two mean different things now: undefined is "never
       // configured" (not narrowed), [] is "configured down to nothing" (every
@@ -464,17 +471,16 @@
       enabled_tools: Array.isArray(r.enabled_tools) ? r.enabled_tools : undefined,
       mcp_servers: mcpServerRefs(r.mcp_servers ?? variablesOf(r).mcp_servers, r.namespace),
     }));
-    // The A3T assistant unless an agent is marked as the default; never a
-    // blocked agent (it takes no calls), and only then the first that answers.
-    const usable = agents.filter(a => a.status !== 'blocked');
-    const fallback = (usable.find(a => a.system_default) ?? usable.find(a => a.id === ASSISTANT) ?? usable[0])?.id ?? '';
-    if (!canPickAgent) {
-      agents = agents.filter(a => a.id === fallback);
-      selectedAgent = fallback;
-    } else if (agents.length > 0 && !agents.some(a => a.id === selectedAgent)) {
-      // None chosen yet, or the one remembered on this browser is gone.
-      selectedAgent = fallback;
-    }
+    // AI Chat is the platform's: it talks to the A3T UI agent, never to one of
+    // the user's own agents (those have their Chat tab). Falling back to "the
+    // first agent listed" put a user without the platform agents in their list
+    // into a conversation with their own Helpdesk, which then answered as it.
+    // A SuperAdmin may pick another platform agent (project a3t or system).
+    const platform = agents.filter(a => (a.namespace === 'a3t' || a.namespace === 'system') && a.status !== 'blocked');
+    const ui = platform.find(a => a.id === ASSISTANT)
+      ?? { id: ASSISTANT, name: ASSISTANT, llm: '', target: '', ep_path: '', system_default: false, status: '', namespace: 'a3t' };
+    agents = canPickAgent ? [ui, ...platform.filter(a => a.id !== ASSISTANT)] : [ui];
+    if (!agents.some(a => a.id === selectedAgent)) selectedAgent = ASSISTANT;
   }
 
   async function loadTriggers() { /* endpoints resolved server-side for /chat */ }
@@ -514,7 +520,7 @@
   /// turn yet, so no server row) are kept, and the server's title wins for
   /// anything it knows about.
   async function syncServerSessions() {
-    const remote = await fetchChatSessions();
+    const remote = await fetchAiChatSessions();
     if (remote.length === 0) return;
     const byId = new Map<string, Conv>();
     for (const c of conversations) byId.set(c.id, c);
@@ -1211,7 +1217,6 @@
 </div>
 
 <style>
-  .tool-note { opacity: 0.75; font-style: italic; }
   .chat-input-hint.nudge { color: var(--warn, #b26b00); }
 
   /* Collapsed execution log — the streamed working notes, kept after the run. */

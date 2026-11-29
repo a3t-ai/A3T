@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_onboarding
-  version: 1.3.4
+  version: 1.3.5
   title: Onboarding
   metadata:
     description: >
@@ -27,7 +27,7 @@ document:
 # caller (start is idempotent), so it keeps no step journal (spec §5.15).
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
     durability: transient
 do:
 - whoami:
@@ -310,6 +310,9 @@ do:
 #                policy (live: change governed's policy and ops follows)
 #   procedures   procedural memory first: procedures that run flows (order
 #                status, refunds); the LLM only for what they can't do
+#   reviewed     DeepWiki too, with a needs_approval rule: reading a wiki page
+#                waits for a project Admin's yes in Approvals (the demo of
+#                Approvals; whoever the agent acts for can't approve its own call)
 - demo-plan:
     set:
       _ns: '${ $context._handle + "-demo" }'
@@ -328,6 +331,9 @@ do:
               system_prompt: "You are Governed, a research agent with DeepWiki (a public MCP server) that reads the documentation of public GitHub repositories. Read the wiki structure, then the pages you need, and answer from them. Your organisation's policy does not let you use DeepWiki's ask_wiki_question tool: if it is refused, say so and read the pages instead." } },
           { fn: "ops", from: { kind: "agent", id: ("agent_" + $u + "_governed") }, mode: "inherit",
             values: { system_prompt: "You are Ops, a support engineer's assistant. You inherit from the Governed agent: the same DeepWiki tools and the same tool policy. Help with questions about open-source projects the shop's systems use (for example modelcontextprotocol/servers) by reading their DeepWiki pages." } },
+          { fn: "reviewed", from: { kind: "template", id: "tmpl_a3t_agent" }, mode: "template",
+            values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm, mcp_servers: [($n + "/mcp_" + $u + "_deepwiki")],
+              system_prompt: "You are Reviewed, a research agent with DeepWiki (a public MCP server) that reads the documentation of public GitHub repositories. Your organisation's policy lets you read the wiki structure freely, but every read_wiki_contents call waits until an admin of the project approves it in Approvals: when a call is waiting, say so and that an admin answers it under Approvals. Never use ask_wiki_question." } },
           { fn: "procedures", from: { kind: "template", id: "tmpl_a3t_agent" }, mode: "template",
             values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm,
               memory_config: { working: { read: true, write: true }, episodic: { read: true, write: true }, semantic: { read: true }, procedural: { read: true } },
@@ -405,6 +411,36 @@ do:
       - demo-policy-failed:
           set:
             _problems: '${ ($context._problems // []) + ["governed policy: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
+          export:
+            as: '${ $context + {_problems: ._problems} }'
+# The reviewed agent's rule: reading a wiki page needs an Admin's approval, so
+# its calls show up in Approvals (GOV-7/GOV-8).
+- demo-approval-policy:
+    if: '${ ($context._had | index("agent_" + $context._nsu + "_reviewed")) == null }'
+    try:
+      do:
+      - demo-approval-policy-save:
+          call: registry
+          with:
+            operation: agent_policy
+            agent_id: '${ "agent_" + $context._nsu + "_reviewed" }'
+            policy: |
+              kind: a3t/policy
+              name: reviewed-reads
+              rules:
+                - needs_approval: [tools.read_wiki_contents]
+                  approver: Admin
+                  timeout: 4h
+                  reason: An admin of the project approves each wiki page the agent reads (the Approvals demo).
+                - cannot: [tools.ask_wiki_question]
+                  reason: Answers from DeepWiki's own model are not approved here; read the wiki pages instead.
+          export:
+            as: '${ $context }'
+    catch:
+      do:
+      - demo-approval-policy-failed:
+          set:
+            _problems: '${ ($context._problems // []) + ["reviewed policy: " + ((($context.error // {}) | .detail // .title // "failed") | tostring)] }'
           export:
             as: '${ $context + {_problems: ._problems} }'
 # What the agents know: shop facts as subject-predicate-object triples, so they

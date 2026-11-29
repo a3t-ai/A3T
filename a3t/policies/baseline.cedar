@@ -330,6 +330,16 @@ permit(
   resource
 ) when { principal is User || principal is Service };
 
+// UAT A4: right to erasure. Who may erase (SuperAdmin, platform SecurityAdmin, the
+// owner org's admins and security admins) is checked by the engine first; InfoSec
+// narrows it further with `forbid`s.
+@id("baseline/memory-erase")
+permit(
+  principal,
+  action == Action::"memory:erase",
+  resource
+) when { principal is User || principal is Service };
+
 // Going to production is for admins.
 @id("baseline/admins-go-to-prod")
 permit(

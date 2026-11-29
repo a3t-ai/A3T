@@ -22,6 +22,7 @@
 //! | `GET` / `PUT /agents/{id}/layers` | `layers_get` / `layers_set` |
 //! | `GET` / `POST /agents/{id}/versions`, `GET /agents/{id}/versions/{n}` | `tag_create`, the `agent_versions` row (AC-5) |
 //! | `GET /agents/{id}/deployments`, `PUT /agents/{id}/deployments/{env}` | none (the `agent_deployments` row) |
+//! | `POST /agents/{id}/memory/erase`, `POST /projects/{p}/memory/erase` (and `…/erasures`) | AQL `FORGET`, with a receipt ([`erasure`]) |
 //!
 //! Reads need read access to the agent's project (its `namespace` column), writes
 //! need write access (`access::rest_write`). ADB refusals come back as `400
@@ -50,6 +51,7 @@ pub mod environments;
 pub mod manifest;
 pub mod security;
 mod merge_requests;
+pub mod erasure;
 
 /// The org's ADB (the agents' memory). One for every org until per-org resources exist.
 pub const ORG_ADB: &str = "a3t/db_a3t_adb";
@@ -292,6 +294,7 @@ pub fn router(storage: Arc<dyn StorageBackend>) -> Router {
         .route("/projects/:project/usage", get(project_usage))
         .route("/agents/:agent_id/deployments/:environment", axum::routing::put(pin_deployment))
         .merge(merge_requests::routes())
+        .merge(erasure::routes())
         .merge(environments::routes())
         .with_state(storage)
 }
@@ -435,19 +438,47 @@ async fn drop_branch(State(s): St, p: P, Path((id, name)): Path<(String, String)
     }.await)
 }
 
-/// The new agent of a promote or fork: a copy of `source`'s row with a new id and
-/// name, in the same project, and its own space.
-fn new_agent_row(source: &Value, b: &Value, by: &str) -> Result<(String, Value), Response> {
+/// `[a-z0-9_]`, runs of anything else as one `_`, none at the ends.
+fn id_slug(v: &str) -> String {
+    v.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
+        .split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_")
+}
+
+/// The function part of agent id `id` (`agent_<project>_<function>`): what is
+/// left without `agent_<project>_` for the first of `projects` it starts with,
+/// else without `agent_`.
+fn function_of(id: &str, projects: &[&str]) -> String {
+    let id = id_slug(id);
+    for p in projects {
+        if let Some(f) = id.strip_prefix(&format!("agent_{}_", id_slug(p))).filter(|f| !f.is_empty()) {
+            return f.to_string();
+        }
+    }
+    id.strip_prefix("agent_").unwrap_or(&id).to_string()
+}
+
+/// The new agent of a promote, fork or copy: a copy of `source`'s row with a new
+/// id and name, for `project`, and its own space.
+fn new_agent_row(source: &Value, b: &Value, by: &str, project: &str) -> Result<(String, Value), Response> {
     let spec = b.get("new_agent").unwrap_or(b);
-    // Its id is its name, agent_<project>_<function> (a3t/NAMING.md), from the
-    // name asked for (or the source's, with "_copy").
-    let slug = |v: &str| v.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
-        .split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_");
-    let id = spec.get("id").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| {
-        let ns = slug(&project_of(source));
-        let want = slug(spec.get("name").and_then(|v| v.as_str()).unwrap_or(&format!("{}_copy", col(source, "name"))));
-        if want.starts_with(&format!("agent_{ns}_")) { want } else { format!("agent_{ns}_{}", want.trim_start_matches("agent_")) }
-    });
+    // Its id is its name, agent_<project>_<function> (a3t/NAMING.md), in the
+    // project it goes to, from the name asked for (or the source's function,
+    // with "_copy"). A name that already carries a project prefix — the
+    // source's or the target's — keeps only its function, so the prefix is
+    // never doubled (agent_acme_web_bot_fork, not agent_acme_web_web_bot_fork).
+    let id = match spec.get("id").and_then(|v| v.as_str()) {
+        Some(id) => id.to_string(),
+        None => {
+            let from = project_of(source);
+            let wanted = spec.get("name").and_then(|v| v.as_str()).map(str::to_string)
+                .unwrap_or_else(|| format!("{}_copy", function_of(&col(source, "id"), &[&from])));
+            let f = function_of(&wanted, &[project, &from]);
+            if f.is_empty() {
+                return Err(err(StatusCode::BAD_REQUEST, format!("agent name {wanted:?}: use letters or digits")));
+            }
+            format!("agent_{}_{f}", id_slug(project))
+        }
+    };
     if id.contains('|') || id.contains('~') || id.contains(':') || id.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, format!("agent id {id:?}: no '|', '~' or ':'")));
     }
@@ -479,7 +510,7 @@ async fn copy_into_new_agent(s: &dyn StorageBackend, principal: &Principal, id: 
 async fn copy_new_agent(s: &dyn StorageBackend, principal: &Principal, id: &str, b: &Value, action: &str, extra: Value, flows: Value) -> Result<Value, Response> {
     let (row, sp) = agent_space(s, principal, id, true).await?;
     allowed(principal, if action == "space_clone" { flowr_policy::actions::MEMORY_FORK } else { flowr_policy::actions::MEMORY_PROMOTE }, id).await?;
-    let (new_id, new_row) = new_agent_row(&row, b, principal.id())?;
+    let (new_id, new_row) = new_agent_row(&row, b, principal.id(), &project_of(&row))?;
     if agent_row(s, &new_id).await.is_ok() {
         return Err(err(StatusCode::CONFLICT, format!("agent {new_id:?} already exists")));
     }
@@ -741,6 +772,85 @@ async fn revoke_key(State(s): St, p: P, Path((id, key_id)): Path<(String, String
     }.await)
 }
 
+/// What a new agent made from another carries of its memory (`memory` of a fork
+/// or clone; UAT F3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// Nothing: it starts empty.
+    None,
+    /// What it knows: SEMANTIC facts, PROCEDURAL steps and its TOOLS (ADB
+    /// `space_clone`, as a promote) — no conversations.
+    Knowledge,
+    /// All of it, conversations too: AQL `FORK` (every memory type at the point,
+    /// and a fork base, so the two can `MERGE` later).
+    All,
+}
+
+impl Carry {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "" | "none" => Ok(Self::None),
+            "knowledge" | "semantic+procedural" => Ok(Self::Knowledge),
+            "all" => Ok(Self::All),
+            other => Err(format!("memory {other:?}: none, knowledge (semantic and procedural) or all")),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Knowledge => "knowledge",
+            Self::All => "all",
+        }
+    }
+}
+
+/// UAT F3: carry `from`'s memory (its main, now) into `into`'s own space — a new
+/// agent made from it, whose space is still empty. Needs read access to `from`,
+/// `memory:fork` on it, and write access to `into`; both spaces on the same ADB.
+/// `{memory, records, from: {agent, namespace}, into: {agent, namespace}}`.
+pub(crate) async fn carry_memory(s: &dyn StorageBackend, principal: &Principal, from: &str, into: &str, carry: Carry) -> Result<Value, Response> {
+    let (_, src) = agent_space(s, principal, from, false).await?;
+    let (_, dst) = agent_space(s, principal, into, true).await?;
+    let answer = |records: u64| json!({
+        "memory": carry.as_str(), "records": records,
+        "from": { "agent": from, "namespace": src.namespace }, "into": { "agent": into, "namespace": dst.namespace },
+    });
+    if carry == Carry::None {
+        return Ok(answer(0));
+    }
+    allowed(principal, flowr_policy::actions::MEMORY_FORK, from).await?;
+    if src.resource != dst.resource {
+        return Err(err(StatusCode::BAD_REQUEST, format!("{from}'s memory is on {} and {into}'s on {}: memory is carried within one ADB", src.resource, dst.resource)));
+    }
+    if src.namespace == dst.namespace {
+        return Err(err(StatusCode::BAD_REQUEST, format!("{into} shares {from}'s memory space {}: nothing to carry", src.namespace)));
+    }
+    let records = match carry {
+        Carry::Knowledge => {
+            let r = adb(s, &src, "space_clone", json!({ "into": dst.namespace })).await?;
+            r.get("records").and_then(|v| v.as_u64()).unwrap_or(0)
+        }
+        Carry::All => {
+            let ep = resolve_adb(s, &src.resource).await.map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
+            let ep = &ep;
+            let q = |n: &str| crate::handlers::agent_memory::aql_str(n);
+            let run = |aql: String| async move { crate::handlers::call_adb::adb_query(ep, &aql, None).await.map_err(|e| adb_refusal(&e)) };
+            // FORK refuses a source with nothing in it; then there is nothing to carry.
+            let any = run(format!("RECALL FROM ALL NAMESPACE {} LIMIT 1", q(&src.namespace))).await?;
+            if crate::handlers::agent_memory::records(&any).is_empty() {
+                0
+            } else {
+                let r = run(format!("FORK FROM {} INTO {}", q(&src.namespace), q(&dst.namespace))).await?;
+                r.pointer("/data/records").or_else(|| r.get("records")).and_then(|v| v.as_u64()).unwrap_or(0)
+            }
+        }
+        Carry::None => 0,
+    };
+    flowr_policy::audit::event(principal, flowr_policy::actions::MEMORY_FORK, "Agent", into, None, Some(&src.org_id), None,
+        Some(&format!("memory ({}) carried from {from}: {records} records", carry.as_str())));
+    Ok(answer(records))
+}
+
 async fn fork_agent(State(s): St, p: P, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
     let b = body.map(|Json(b)| b).unwrap_or_else(|| json!({}));
     both(copy_into_new_agent(s.as_ref(), &who(p), &id, &b, "space_clone", json!({})).await)
@@ -763,7 +873,7 @@ async fn transfer_agent(State(s): St, p: P, Path(id): Path<String>, Json(b): Jso
         let rows = query_platform_table(s, "projects", Some(format!("namespace = {}", sql_quote(&project))), 1).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let target = rows.first().ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no project {project:?}")))?;
         let org_id = col(target, "owner_id");
-        let (new_id, mut new_row) = new_agent_row(&row, &b, principal.id())?;
+        let (new_id, mut new_row) = new_agent_row(&row, &b, principal.id(), &project)?;
         if agent_row(s, &new_id).await.is_ok() {
             return Err(err(StatusCode::CONFLICT, format!("agent {new_id:?} already exists")));
         }
@@ -997,6 +1107,12 @@ pub fn environment() -> String {
     std::env::var("A3T_ENVIRONMENT").ok().filter(|e| !e.is_empty()).unwrap_or_else(|| "prod".to_string())
 }
 
+/// The project an agent belongs to (`None`: no such agent). What an agent does
+/// is about its project, wherever the flow it runs in lives.
+pub async fn project_of_agent(s: &dyn StorageBackend, agent_id: &str) -> Option<String> {
+    agent_row(s, agent_id).await.ok().map(|row| project_of(&row))
+}
+
 /// The version of `agent_id` that runs here: the one pinned to this environment,
 /// else the latest (empty when it has none).
 pub async fn running_version(s: &dyn StorageBackend, agent_id: &str) -> String {
@@ -1195,14 +1311,39 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_carries_none_knowledge_or_all_of_its_memory() {
+        assert_eq!(Carry::parse(""), Ok(Carry::None));
+        assert_eq!(Carry::parse("none"), Ok(Carry::None));
+        assert_eq!(Carry::parse("knowledge"), Ok(Carry::Knowledge));
+        assert_eq!(Carry::parse("semantic+procedural"), Ok(Carry::Knowledge));
+        assert_eq!(Carry::parse("all"), Ok(Carry::All));
+        assert!(Carry::parse("episodic").is_err());
+        assert_eq!(Carry::All.as_str(), "all");
+    }
+
+    #[test]
     fn a_new_agent_copies_the_source_row() {
         let src = json!({"id": "a1", "name": "Bot", "template_id": "t", "namespace": "acme", "org_id": "o"});
-        let (id, row) = new_agent_row(&src, &json!({"new_agent": {"id": "a2", "name": "Bot v2"}}), "u1").unwrap();
+        let (id, row) = new_agent_row(&src, &json!({"new_agent": {"id": "a2", "name": "Bot v2"}}), "u1", "acme").unwrap();
         assert_eq!(id, "a2");
         assert_eq!(row["template_id"], "t");
         assert_eq!(row["name"], "Bot v2");
         assert_eq!(row["created_by"], "u1");
-        assert!(new_agent_row(&src, &json!({"id": "a|b"}), "u").is_err());
+        assert!(new_agent_row(&src, &json!({"id": "a|b"}), "u", "acme").is_err());
+    }
+
+    #[test]
+    fn a_new_agents_id_never_doubles_the_project() {
+        let src = json!({"id": "agent_srirammails_demo_jay_support", "name": "Jay support", "namespace": "srirammails-demo"});
+        let id = |b: Value, project: &str| new_agent_row(&src, &b, "u", project).unwrap().0;
+        assert_eq!(id(json!({"name": "jay_support_fork"}), "srirammails-demo"), "agent_srirammails_demo_jay_support_fork");
+        assert_eq!(id(json!({"name": "agent_srirammails_demo_jay_support_fork"}), "srirammails-demo"), "agent_srirammails_demo_jay_support_fork");
+        assert_eq!(id(json!({}), "srirammails-demo"), "agent_srirammails_demo_jay_support_copy");
+        // Into another project: that project's prefix, the function kept.
+        assert_eq!(id(json!({}), "acme-web"), "agent_acme_web_jay_support_copy");
+        assert_eq!(id(json!({"name": "agent_srirammails_demo_jay_support_fork"}), "acme-web"), "agent_acme_web_jay_support_fork");
+        assert_eq!(function_of("agent_acme_web_bot", &["acme-web"]), "bot");
+        assert_eq!(function_of("agent_other_bot", &["acme-web"]), "other_bot");
     }
 }
 

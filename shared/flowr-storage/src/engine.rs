@@ -76,7 +76,7 @@ pub struct NewTask {
 impl NewTask {
     pub fn start(run: &NewRun) -> Self {
         Self {
-            pool: pool_for(&run.namespace, &run.flow),
+            pool: pool_for(&run.namespace, &run.flow, &run.input),
             kind: TaskKind::StartRun,
             run_id: run.run_id,
             namespace: run.namespace.clone(),
@@ -88,7 +88,7 @@ impl NewTask {
 
     /// Wake a run: to the pool its flow runs on.
     pub fn resume_for(run: &RunRow, dedupe_key: Option<String>, visible_at: DateTime<Utc>) -> Self {
-        Self { pool: pool_for(&run.namespace, &run.flow), ..Self::resume(run.run_id, &run.namespace, dedupe_key, visible_at) }
+        Self { pool: pool_for(&run.namespace, &run.flow, &run.input), ..Self::resume(run.run_id, &run.namespace, dedupe_key, visible_at) }
     }
 
     pub fn resume(run_id: RunId, namespace: &str, dedupe_key: Option<String>, visible_at: DateTime<Utc>) -> Self {
@@ -106,19 +106,22 @@ impl NewTask {
 
 pub const DEFAULT_POOL: &str = "default";
 
-type PoolRouter = dyn Fn(&str, &str) -> String + Send + Sync;
+type PoolRouter = dyn Fn(&str, &str, &Value) -> String + Send + Sync;
 static POOL_ROUTER: std::sync::RwLock<Option<std::sync::Arc<PoolRouter>>> = std::sync::RwLock::new(None);
 
-/// Decide which pool runs a flow (`namespace`, `flow`) — set once by the
-/// server (placement, runtime policy, live workers). Without one, `default`.
-pub fn set_pool_router(router: impl Fn(&str, &str) -> String + Send + Sync + 'static) {
+/// Decide which pool runs a flow (`namespace`, `flow`, the run's `input`) — set
+/// once by the server (placement, runtime policy, live workers). The input is
+/// there because what a run is for is not always its flow: agents share turn
+/// flows, and a deployed agent's turns go where ITS deployment is. Without a
+/// router, `default`.
+pub fn set_pool_router(router: impl Fn(&str, &str, &Value) -> String + Send + Sync + 'static) {
     *POOL_ROUTER.write().unwrap() = Some(std::sync::Arc::new(router));
 }
 
-/// The pool a run of `namespace/flow` goes to.
-pub fn pool_for(namespace: &str, flow: &str) -> String {
+/// The pool a run of `namespace/flow` with `input` goes to.
+pub fn pool_for(namespace: &str, flow: &str, input: &Value) -> String {
     match POOL_ROUTER.read().unwrap().as_ref() {
-        Some(r) => r(namespace, flow),
+        Some(r) => r(namespace, flow, input),
         None => DEFAULT_POOL.to_string(),
     }
 }

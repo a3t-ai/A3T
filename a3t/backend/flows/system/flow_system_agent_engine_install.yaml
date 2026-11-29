@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: flow_system_agent_engine_install
-  version: '1.0.2'
+  version: '1.0.3'
   title: Install the agent engine
   metadata:
     description: >
@@ -13,7 +13,7 @@ document:
 
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 
 do:
   # One row per agent turn, written by the core agent. Same schema as the
@@ -41,6 +41,20 @@ do:
           tool_hints: string
           degraded: string
           duration_ms: string
+          tokens_in: string
+          tokens_out: string
+          cost_usd: string
+          output_check: string
+        _resource: a3t/db_a3t_platform
+
+  # Columns the turn log gained after it was made (tokens and cost per turn, the
+  # output-schema check): added to a table that already has rows.
+  - widen-agent-turns:
+      call: lancedb
+      with:
+        operation: add_columns
+        table: a3t_agent_turns
+        columns: [tokens_in, tokens_out, cost_usd, output_check]
         _resource: a3t/db_a3t_platform
 
   - verify:

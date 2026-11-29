@@ -90,6 +90,8 @@ export type Decision = {
   ts: number; decision: 'allow' | 'deny' | 'ask'; allow: boolean; principal: string; obo: string; action: string; resource: string; reason: string;
   /** The policies that decided (exact ids), the policy set's version, and the agent version that ran. */
   policyIds: string[]; policyVersion: string; agentVersion: string; impersonatedBy: string;
+  /** The record as logged, for its delegation chain (person → agents → this one). */
+  raw: any;
 };
 /// Authorization decisions about this agent (ID-2: the log names the agent by
 /// id), read from the durable log on the server (AUD-5). Its owner sees them
@@ -107,7 +109,7 @@ export async function decisionsFor(agent: AgentRec, limit = 500): Promise<{ list
         principal: `${x.principal_kind ?? ''}:${x.principal_id ?? ''}`, obo: x.on_behalf_of ?? '',
         action: x.action ?? '', resource: `${x.resource_type ?? ''}:${x.resource_id ?? ''}`, reason: x.reason ?? '',
         policyIds: Array.isArray(x.policy_ids) ? x.policy_ids : [], policyVersion: x.policy_version ?? '',
-        agentVersion: x.agent_version ?? '', impersonatedBy: x.impersonated_by ?? '',
+        agentVersion: x.agent_version ?? '', impersonatedBy: x.impersonated_by ?? '', raw: x,
       };
     }),
     error: '', scanned: rows.length,
@@ -118,7 +120,8 @@ export async function decisionsFor(agent: AgentRec, limit = 500): Promise<{ list
 /// users' conversations are not readable from here (UI-4).
 export async function conversationsWith(agent: AgentRec): Promise<ChatSessionSummary[]> {
   const all = await fetchChatSessions();
-  return all.filter((s) => s.session_id.startsWith(`${agent.id}:`));
+  // A designer's AI tab is about one edit in one editor, not a conversation.
+  return all.filter((s) => s.session_id.startsWith(`${agent.id}:`) && !s.session_id.includes(':designer-'));
 }
 
 export type Placement = {
@@ -129,12 +132,13 @@ export type Placement = {
   host: { cpu?: number; cpuLimit?: number; memUsed?: number; memLimit?: number } | null;
 };
 /// Where it is deployed and how that deployment is doing (the ops overview).
-export async function placementOf(agent: AgentRec, f: Facts): Promise<{ placement: Placement | null; error: string }> {
+export async function placementOf(agent: AgentRec, _f: Facts): Promise<{ placement: Placement | null; error: string }> {
   const r = await opsApi.overview();
   if (!r.ok) return { placement: null, error: r.error ?? 'Runtime overview unavailable' };
   const host = r.data?.host;
   const h = host ? { cpu: host.cpu?.coresUsed, cpuLimit: host.cpu?.limitCores, memUsed: host.memory?.usedBytes, memLimit: host.memory?.limitBytes } : null;
-  const match = (row: any) => row?.deployment && (row.deployment.agentRef === agent.id || row.deployment.agentRef?.endsWith(`/${agent.id}`) || (!!f.target && row.deployment.flowRef === f.target && row.deployment.kind === 'agent'));
+  // Its own deployment only: agents share turn flows, so a flow match would be another agent's.
+  const match = (row: any) => row?.deployment?.kind === 'agent' && row.deployment.target === agent.id;
   for (const rt of r.data?.runtimes ?? []) {
     const row = (rt.deployments ?? []).find(match);
     if (row) return { placement: { id: row.deployment.id ?? '', runtime: rt.runtime?.name ?? '', runtimeState: rt.state, serving: row.serving, deploymentState: row.deployment.state, canvas: row.deployment.canvas, stats: row.stats ?? null, host: h }, error: '' };
@@ -193,4 +197,4 @@ export const STATUS_WORDS: Record<string, string> = {
 /// An agent's name by the convention agent_<namespace>_<function>, as the control
 /// plane makes it (flow_a3t_agent_control create): "test" in a3t → agent_a3t_test;
 /// a name that already has the prefix is kept; '' when nothing is left to name it.
-export { agentName, chatTrigger } from '$lib/core/naming';
+export { agentName, agentFunction, chatTrigger } from '$lib/core/naming';

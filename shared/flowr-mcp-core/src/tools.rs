@@ -358,6 +358,25 @@ onto a specific pool the user chose; it must still satisfy the canvas's selector
             }),
         },
         Tool {
+            name: "deploy_agent".to_string(),
+            description: "Deploy an AGENT — not its turn flow — through a canvas of its own: \
+where its instances load (shared pool or isolated sandbox), how many, sessions and restarts. \
+Its first deploy makes that canvas: from `from` (a preset from list_canvas_presets) or the \
+default (shared pool, one instance); later deploys reuse it unless `from` or `runtime` is \
+given. Every instance shares the agent's one memory space. Like deploy_flow, a production \
+pool or a dedicated runtime needs the user's approval: call it and the platform asks them."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string", "description": "The agent's id (list_agents)" },
+                    "from": { "type": "string", "description": "Optional: a preset canvas 'namespace/name' to take its shape from" },
+                    "runtime": { "type": "string", "description": "Optional: the runtime pool to deploy onto (from list_runtimes)" }
+                },
+                "required": ["agent_id"]
+            }),
+        },
+        Tool {
             name: "list_deployments".to_string(),
             description: "Show every runtime with what is deployed on it (flows and agents), \
 each deployment's state (serving, paused, runtime-paused, hibernated), recent activity (runs, \
@@ -589,6 +608,11 @@ conversation, because the request the user would approve is never raised."
             }),
         },
         Tool {
+            name: "list_platform_choices".to_string(),
+            description: "The platform's models, tool servers and agent flows any agent may be bound to, by name (their settings stay hidden). For the pickers of an agent's model, tools and serving flow.".to_string(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        Tool {
             name: "query_resource".to_string(),
             description: "Run a query against a resource with its driver and return rows. Supports ADB (AQL), e.g. RECALL FROM WORKING WHERE name = \"alice\".".to_string(),
             input_schema: json!({
@@ -600,6 +624,23 @@ conversation, because the request the user would approve is never raised."
                     "variables": { "type": "object", "description": "Optional query variables" }
                 },
                 "required": ["resource", "query"]
+            }),
+        },
+        Tool {
+            name: "forget_memory".to_string(),
+            description: "Right to erasure: forget what an agent's memory (agent_id) or a whole project's (project) holds about a person (by: person, target: their user id or email) or a subject (by: subject, target: an entity key such as person:dana, or a value). Without confirm it previews how many records each memory space holds; with confirm: true it forgets them (ADB tombstones: no read returns them; history is kept) and returns the receipt. For SuperAdmin, platform SecurityAdmin and the owner org's admins and security admins.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string", "description": "The agent whose memory (and its branches) to erase in" },
+                    "project": { "type": "string", "description": "Or a project: every agent's memory in it, and the project's own" },
+                    "by": { "type": "string", "enum": ["person", "subject"] },
+                    "target": { "type": "string", "description": "A user id or email (person), or a subject" },
+                    "mentions": { "type": "boolean", "default": false, "description": "Also records whose text mentions it (the email of a person, the subject's name)" },
+                    "reason": { "type": "string", "description": "Why, for the receipt (e.g. the erasure request's reference)" },
+                    "confirm": { "type": "boolean", "default": false, "description": "false: preview the counts; true: forget them" }
+                },
+                "required": ["by", "target"]
             }),
         },
         Tool {
@@ -917,34 +958,33 @@ conversation, because the request the user would approve is never raised."
         // ── Agent Instance Tools ──────────────────────────────────────
         Tool {
             name: "create_agent".to_string(),
-            description: "Create an agent instance from a template. Creates the workflow + optional triggers. Returns agent_id.".to_string(),
+            description: "Create an agent from a template: the same record the console's Agents › New makes. \
+It is a draft that answers at once on the shared runtime. Pass template = the template's id as list_agent_templates gives it \
+(e.g. \"tmpl_a3t_agent\", the chat agent); it runs the template's current version. project = the project it belongs to; \
+name = its function in a few words: name \"acme_support\" in project \"shop-demo\" makes agent_shop_demo_acme_support. \
+It creates the agent only: no resources, no triggers. Returns its id, project, template version and endpoints.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "description": "Template ref: 'name' or 'name:version'" },
-                    "namespace": { "type": "string", "default": "default" },
-                    "agent_id": { "type": "string", "description": "Custom agent ID. Auto-generated if omitted." },
-                    "config": {
+                    "template": { "type": "string", "description": "The template's id from list_agent_templates, e.g. \"tmpl_a3t_agent\". No namespace or version needed." },
+                    "version": { "type": "string", "description": "Only to pin an older release of the template; leave out for its current version." },
+                    "project": { "type": "string", "description": "The project the agent belongs to, e.g. \"shop-demo\"." },
+                    "name": { "type": "string", "description": "Its function in a few words, e.g. \"acme_support\"; the id becomes agent_<project>_<name>." },
+                    "agent_mode": { "type": "string", "enum": ["persistent", "session", "ephemeral", "reactive"], "description": "How it remembers: persistent (across sessions, the default), session, ephemeral (nothing), reactive." },
+                    "values": {
                         "type": "object",
-                        "description": "Agent config overrides: system_prompt, llm_resource, memory_resource, tools, etc.",
+                        "description": "Its own settings over the template's. Leave out llm_resource and memory to use the platform's.",
                         "properties": {
                             "system_prompt": { "type": "string" },
-                            "llm_resource": { "type": "string" },
-                            "memory_resource": { "type": "string" },
-                            "memory_namespace": { "type": "string" },
+                            "llm_resource": { "type": "string", "description": "A model resource \"<project>/<name>\" the user named." },
+                            "temperature": { "type": "number" },
                             "max_iterations": { "type": "integer" },
-                            "ttl": { "type": "integer" },
-                            "tools": { "type": "array" },
-                            "mcp_servers": { "type": "array" }
+                            "mcp_servers": { "type": "array", "items": { "type": "string" } },
+                            "enabled_tools": { "type": "array", "items": { "type": "string" } }
                         }
-                    },
-                    "triggers": {
-                        "type": "array",
-                        "description": "Triggers to create: [{kind: 'webhook', path: '/chat'}, {kind: 'cron', expression: '*/5 * * * *'}]",
-                        "items": { "type": "object" }
                     }
                 },
-                "required": ["template"]
+                "required": ["template", "project", "name"]
             }),
         },
         Tool {
@@ -959,7 +999,7 @@ conversation, because the request the user would approve is never raised."
         },
         Tool {
             name: "get_agent".to_string(),
-            description: "Get agent instance details including config, session state, and triggers.".to_string(),
+            description: "One agent: its record, what its status means (a draft answers on the shared runtime), and its activity from its turn log — turns, failed, today's and the latest, the figures on its Metrics tab.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1048,13 +1088,15 @@ pub const AGENT_RUNTIME_TOOLS: &[&str] = &[
     // Deployment (canvas) — implemented in flowr-ce beside the canvas handlers,
     // so they route through the agent-runtime interceptor like the agent tools.
     "list_canvas_presets", "get_canvas", "list_runtimes", "preview_placement",
-    "clone_canvas", "bind_canvas", "deploy_flow", "update_canvas", "create_runtime",
+    "clone_canvas", "bind_canvas", "deploy_flow", "deploy_agent", "update_canvas", "create_runtime",
     // Runtime operations — the deployment ledger in flowr-ce (`ops`).
     "list_deployments", "probe_deployment", "pause_deployment", "resume_deployment",
     "restart_deployment", "undeploy", "terminate_deployment", "terminate_runtime",
     "set_runtime_state", "set_paused_response",
     // DB console — resource drivers (ADB over HTTP) live in flowr-ce.
     "query_resource",
+    // Right to erasure — agent memory spaces live in flowr-ce (`agent_space::erasure`).
+    "forget_memory",
 ];
 
 pub fn is_agent_runtime_tool(name: &str) -> bool {
@@ -1230,17 +1272,20 @@ pub fn apply_session_decisions(
 /// What the agent currently holds for a tool, so the LLM can be told rather than
 /// discovering it by being refused.
 ///
-/// Knowing "this tool will prompt" or "you already declined this" lets a model
-/// choose a different route or explain the blocker, instead of calling and
-/// failing. It is told the *state*, never how to change it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Knowing "this tool will prompt" or "a rule forbids this" lets a model choose
+/// a different route or explain the blocker, instead of calling and failing. It
+/// is told the *state* and, for a rule, which rule — never how to change it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolPermission {
     /// Allowed outright by policy — nothing to mention.
     Allowed,
     /// Allowed because the user granted it in this conversation.
     Granted,
-    /// Refused in this conversation; calling it will fail.
-    Denied,
+    /// The user refused it in this conversation; calling it will fail.
+    Declined,
+    /// A policy forbids it: the rules that do, and why. The refusal is logged
+    /// as a decision when the tool list is made ([`tool_permission`]).
+    Forbidden { policy_ids: Vec<String>, reason: String },
     /// Permitted only if the user approves when asked.
     NeedsApproval,
 }
@@ -1248,28 +1293,42 @@ pub enum ToolPermission {
 impl ToolPermission {
     /// One clause appended to the tool description the model sees. `Allowed`
     /// yields nothing: annotating every ordinary tool would be noise.
-    pub fn hint(self) -> Option<&'static str> {
+    pub fn hint(&self) -> Option<String> {
         match self {
             ToolPermission::Allowed => None,
             ToolPermission::Granted => Some(
-                "(permission NOW: granted by the user in this conversation — call it normally)",
+                "(permission NOW: granted by the user in this conversation — call it normally)".into(),
             ),
-            ToolPermission::Denied => Some(
-                "(permission NOW: declined — a call will fail at this moment. Do not retry it on \
-                 your own. This line is recomputed every turn from the live permission list, so \
-                 trust it over anything said earlier in this conversation: if it stops saying \
-                 declined, the user has re-enabled it and you should just call the tool.)",
+            ToolPermission::Declined => Some(
+                "(permission NOW: declined by the user in this conversation — a call will fail at \
+                 this moment. Do not retry it on your own. This line is recomputed every turn from \
+                 the live permission list, so trust it over anything said earlier in this \
+                 conversation: if it stops saying declined, the user has re-enabled it and you \
+                 should just call the tool.)".into(),
             ),
+            ToolPermission::Forbidden { policy_ids, reason } => Some(format!(
+                "(permission NOW: forbidden by policy {} — {reason} The platform refuses this tool \
+                 and has logged that refusal; it is not the user's choice and not something they \
+                 can grant here. Do not call it. If the request needs it, tell the user it is \
+                 blocked by that rule, quoting the rule and its reason.)",
+                if policy_ids.is_empty() { "(no rule allows it)".to_string() } else { policy_ids.join(", ") },
+            )),
             ToolPermission::NeedsApproval => Some(
                 "(permission NOW: needs the user's approval — call it anyway; the platform pauses \
                  and asks them, then your call continues. This line is recomputed every turn, so \
-                 trust it over any earlier refusal in this conversation.)",
+                 trust it over any earlier refusal in this conversation.)".into(),
             ),
         }
     }
 }
 
 /// Per-tool permission state for this session, for annotating the tool list.
+///
+/// A tool a policy forbids is withheld from the agent for this turn (it is told
+/// so, with the rule, and will not call it), so the refusal is recorded here, as
+/// the decision it is: otherwise an agent that obeys the hint leaves no trace of
+/// the rule having bound it. Allowed and asked tools are not audited — listing
+/// them is not a call.
 pub async fn tool_permission(
     principal: &flowr_policy::Principal,
     session_id: &str,
@@ -1282,11 +1341,9 @@ pub async fn tool_permission(
     if let Some(d) = consult_readonly(session_id, &key) {
         return match d {
             Verdict::Granted => ToolPermission::Granted,
-            Verdict::Denied => ToolPermission::Denied,
+            Verdict::Denied => ToolPermission::Declined,
         };
     }
-    // Otherwise ask the policy what would happen, WITHOUT auditing it as a real
-    // call — this is a listing, not an invocation.
     let req = flowr_policy::ExecutionRequest {
         principal: principal.clone(),
         action: flowr_policy::actions::mcp_call(),
@@ -1298,7 +1355,14 @@ pub async fn tool_permission(
     match flowr_policy::policy_hook().check(&req).await {
         flowr_policy::PolicyDecision::Allow => ToolPermission::Allowed,
         flowr_policy::PolicyDecision::Ask { .. } => ToolPermission::NeedsApproval,
-        flowr_policy::PolicyDecision::Deny { .. } => ToolPermission::Denied,
+        flowr_policy::PolicyDecision::Deny { reason, policy_ids } => {
+            let withheld = flowr_policy::PolicyDecision::Deny {
+                reason: format!("{reason} (withheld from the agent's tools for this turn)"),
+                policy_ids: policy_ids.clone(),
+            };
+            flowr_policy::audit::record(&req, &withheld);
+            ToolPermission::Forbidden { policy_ids, reason }
+        }
     }
 }
 
@@ -1429,6 +1493,7 @@ pub async fn dispatch_tool_call(
 
         // Resources
         "list_resources" => list_resources(storage, principal, &args).await,
+        "list_platform_choices" => list_platform_choices(storage).await,
         "get_resource" => get_resource(storage, &args).await,
         "list_mcp_tools" => list_mcp_tools(storage, &args).await,
         "create_resource" => {
@@ -2413,6 +2478,37 @@ async fn list_resources(storage: &dyn StorageBackend, principal: &flowr_policy::
     }
 }
 
+/// Model resource types an agent can think with (OpenAI-compatible and the like).
+pub const LLM_TYPES: &[&str] = &["openai", "anthropic", "groq", "ollama"];
+
+/// What every signed-in user may bind an agent to on the platform (`a3t`): its
+/// models, its MCP servers and the flows that serve agents (UAT J2). Everyone
+/// runs these, but only platform admins may list the platform's namespace, so the
+/// pickers showed the platform model an agent uses as "(unregistered)". Names,
+/// types and descriptions only: no settings, no secrets.
+async fn list_platform_choices(storage: &dyn StorageBackend) -> CallToolResult {
+    let ns = "a3t";
+    let resources = match storage.resources().list(ns).await {
+        Ok(r) => r,
+        Err(e) => return CallToolResult::error(format!("Failed to list the platform's resources: {e}")),
+    };
+    let pick = |want: &dyn Fn(&str) -> bool| -> Vec<Value> {
+        let mut v: Vec<Value> = resources.iter().filter(|r| want(&r.type_ref)).map(|r| json!({
+            "ref": format!("{}/{}", r.namespace, r.name), "name": r.name, "type": r.type_ref, "description": r.description,
+        })).collect();
+        v.sort_by(|a, b| a["ref"].as_str().cmp(&b["ref"].as_str()));
+        v
+    };
+    let models = pick(&|t| LLM_TYPES.contains(&t));
+    let tool_servers = pick(&|t| t == "mcp");
+    // The flows an agent is served by: the platform's agent template(s).
+    let flows: Vec<Value> = storage.workflows().list(ns).await.unwrap_or_default().into_iter()
+        .filter(|w| w.name.starts_with("tmpl_a3t_agent"))
+        .map(|w| json!({ "ref": format!("{}/{}", w.namespace, w.name), "name": w.name, "title": w.title, "version": w.version }))
+        .collect();
+    CallToolResult::json(json!({ "models": models, "tool_servers": tool_servers, "flows": flows }))
+}
+
 async fn get_resource(storage: &dyn StorageBackend, args: &Value) -> CallToolResult {
     let namespace = args.get("namespace").and_then(|v| v.as_str()).unwrap_or("default");
     let name = match args.get("name").and_then(|v| v.as_str()) {
@@ -3177,5 +3273,19 @@ mod catalogue_coverage {
         let missing: Vec<String> = super::get_tools().into_iter().map(|t| t.name)
             .filter(|n| c.permission_of_tool(n).is_none()).collect();
         assert!(missing.is_empty(), "tools missing from a3t/policies/catalogue.yaml: {missing:?}");
+    }
+}
+
+#[cfg(test)]
+mod permission_hint_tests {
+    use super::ToolPermission;
+
+    #[test]
+    fn a_rule_is_named_as_a_rule_not_as_the_users_refusal() {
+        let f = ToolPermission::Forbidden { policy_ids: vec!["acme/governed-tools/r1".into()], reason: "Not approved here.".into() }.hint().unwrap();
+        assert!(f.contains("forbidden by policy acme/governed-tools/r1") && f.contains("Not approved here.") && !f.contains("declined"), "{f}");
+        let d = ToolPermission::Declined.hint().unwrap();
+        assert!(d.contains("declined by the user"), "{d}");
+        assert!(ToolPermission::Allowed.hint().is_none());
     }
 }

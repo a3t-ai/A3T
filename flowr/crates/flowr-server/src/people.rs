@@ -370,3 +370,36 @@ mod tests {
         assert_eq!(m["sec"].0, "audit");
     }
 }
+
+#[derive(Debug, serde::Deserialize)]
+pub struct NamesQuery {
+    /// Comma-separated user ids.
+    #[serde(default)]
+    ids: String,
+}
+
+/// `GET /people/names?ids=a,b` — `{ people: { id: { name, email, handle } } }`
+/// for the ids the caller may name: themselves and whoever shares an org or a
+/// project with them; SuperAdmin and SecurityAdmin anyone. Ids it may not name,
+/// or doesn't know, are left out (the console then shows the id).
+pub async fn names_handler(
+    Extension(storage): Extension<std::sync::Arc<dyn flowr_ce::flowr_storage::StorageBackend>>,
+    principal: Option<Extension<Principal>>,
+    Query(q): Query<NamesQuery>,
+) -> Response {
+    let Some((me, my_roles)) = human(principal) else {
+        return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
+    };
+    let wanted: BTreeSet<String> = q.ids.split(',').map(str::trim).filter(|i| flowr_ce::people_names::is_person_id(i)).map(String::from).collect();
+    if wanted.len() > flowr_ce::people_names::MAX {
+        return refuse(StatusCode::BAD_REQUEST, &format!("ids: at most {}", flowr_ce::people_names::MAX));
+    }
+    let allowed: BTreeSet<String> = if infosec(&my_roles) {
+        wanted
+    } else {
+        let snap = access::current_snapshot().await;
+        wanted.into_iter().filter(|id| *id == me || snap.as_ref().is_some_and(|s| s.shares_space(&me, id))).collect()
+    };
+    let people = flowr_ce::people_names::names(storage.as_ref(), &allowed).await;
+    Json(json!({ "people": people })).into_response()
+}

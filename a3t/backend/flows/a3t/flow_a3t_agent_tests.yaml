@@ -1,0 +1,447 @@
+document:
+  dsl: '1.0.3'
+  namespace: a3t
+  name: flow_a3t_agent_tests
+  version: '1.0.0'
+  title: Agent test sets
+  metadata:
+    description: >
+      An agent's test sets: saved questions with what the answer must be, run
+      against the agent as it is now (its current version) or on a memory branch,
+      with pass or fail per case. One action per call (input.action):
+      sets (its test sets), save_set (make or replace one: name, cases), delete_set,
+      run_case (one case of a set, by index, in run run_id: the agent answers through
+      a3t/tmpl_a3t_agent as the caller, in a fresh conversation
+      <agent-id>:test-<run_id>-<index>, and the answer is checked by call: a3t:expect;
+      on a branch the caller sends memory_branch with the run, and input.branch names
+      it), and runs (every stored result, newest first, for comparing runs).
+      A case is { question, kind: exact | contains | json_schema | rubric, value?,
+      schema? }: exact and contains compare text (value; contains takes a list too),
+      json_schema checks the answer's JSON against schema, rubric asks the agent's own
+      model to judge the answer against value (temperature 0, {pass, why}).
+      Sets are rows of a3t_agent_tests, results rows of a3t_agent_test_results, each
+      with the agent version and branch it ran on.
+      Input: { action, id, set_id?, name?, cases?, run_id?, index?, branch? }. Output: { ok, ... }.
+
+metadata:
+  a3t:
+    extends: system/flow_system_base@1.0.1
+    durability: transient
+
+do:
+  - setup:
+      set:
+        _in: '${ . }'
+        _who: '${ (($context._principal // {}).user) // .user_id // "" | tostring }'
+        _now: '${ now | todateiso8601 }'
+      export:
+        as: '${ $context + . }'
+
+  # Ids go into filters: nothing but the characters ids are made of.
+  - ids_ok:
+      if: >-
+        ${ ([$context._in.id, $context._in.set_id, $context._in.run_id] | map(select(. != null) | tostring)
+           | any(test("^[A-Za-z0-9_.:@-]{1,160}$") | not)) or (($context._in.id // "") == "") }
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 400
+          title: Bad id
+          detail: 'flow_a3t_agent_tests needs id (the agent), and set_id / run_id made of letters, digits and _ . : @ -'
+
+  - route:
+      switch:
+        - sets: { when: '${ $context._in.action == "sets" }', then: sets }
+        - save_set: { when: '${ $context._in.action == "save_set" }', then: save_check }
+        - delete_set: { when: '${ $context._in.action == "delete_set" }', then: delete_set }
+        - run_case: { when: '${ $context._in.action == "run_case" }', then: run_ensure }
+        - runs: { when: '${ $context._in.action == "runs" }', then: runs }
+        - unknown: { then: unknown }
+
+  - unknown:
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 400
+          title: Unknown action
+          detail: '${ "flow_a3t_agent_tests: unknown action " + (($context._in.action // "none") | tostring) + ". Use sets, save_set, delete_set, run_case or runs." }'
+
+  # ═══ sets ══════════════════════════════════════════════════════════════════
+  # { action: sets, id }. Its test sets, cases parsed. None yet (or no table yet): [].
+  - sets:
+      try:
+        do:
+          - sets_read:
+              call: lancedb
+              with:
+                operation: query
+                table: a3t_agent_tests
+                filter: '${ "agent_id = ''" + $context._in.id + "''" }'
+                limit: 500
+                _resource: a3t/db_a3t_platform
+              metadata:
+                a3t:
+                  policy:
+                    op: read
+                    resource:
+                      type: Agent
+                      id: '${ $context._in.id }'
+              export:
+                as: '${ $context + {_sets: (if type == "array" then . else (.rows // .data // []) end)} }'
+      catch:
+        do:
+          - sets_none:
+              set:
+                _sets: []
+              export:
+                as: '${ $context + . }'
+  - sets_out:
+      set:
+        ok: true
+        id: '${ $context._in.id }'
+        sets: '${ $context._sets | map(. + {cases: ((.cases // "[]") | try fromjson catch [])}) | sort_by(.name) }'
+      then: end
+
+  # ═══ save_set ══════════════════════════════════════════════════════════════
+  # { action: save_set, id, set_id?, name, cases: [{question, kind, value?, schema?}] }.
+  # A new set without set_id; with one, it replaces that set.
+  - save_check:
+      if: >-
+        ${ (($context._in.name // "") | tostring | test("\\S") | not)
+           or (($context._in.cases // null) | type) != "array" or ($context._in.cases | length) == 0
+           or ($context._in.cases | any(((.question // "") | tostring | length) == 0
+               or ((.kind // "") as $k | ["exact", "contains", "json_schema", "rubric"] | map(select(. == $k)) | length) == 0
+               or (.kind == "json_schema" and ((.schema // null) | type) != "object")
+               or (.kind != "json_schema" and ((.value // "") | if type == "array" then length else tostring | length end) == 0))) }
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 400
+          title: Not a test set
+          detail: 'A test set has a name and at least one case; each case has a question and a kind: exact, contains or rubric with a value, or json_schema with a schema (an object).'
+  - save_ensure:
+      call: lancedb
+      with:
+        operation: create_table
+        table: a3t_agent_tests
+        mode: create_if_not_exists
+        schema: { id: string, agent_id: string, name: string, cases: string, updated_by: string, updated_at: string }
+        _resource: a3t/db_a3t_platform
+  - save_row:
+      set:
+        _row:
+          id: '${ $context._in.set_id // ("ts-" + ((now * 1000) | floor | tostring)) }'
+          agent_id: '${ $context._in.id }'
+          name: '${ $context._in.name | tostring }'
+          cases: '${ $context._in.cases | map({question: (.question | tostring), kind: .kind} + (if .kind == "json_schema" then {schema: .schema} else {value: .value} end)) | tojson }'
+          updated_by: '${ $context._who }'
+          updated_at: '${ $context._now }'
+      export:
+        as: '${ $context + . }'
+  - save_old:
+      call: lancedb
+      with:
+        operation: delete
+        table: a3t_agent_tests
+        filter: '${ "id = ''" + $context._row.id + "'' AND agent_id = ''" + $context._in.id + "''" }'
+        _resource: a3t/db_a3t_platform
+      metadata:
+        a3t:
+          policy:
+            op: write
+            resource:
+              type: Agent
+              id: '${ $context._in.id }'
+  - save_insert:
+      call: lancedb
+      with:
+        operation: insert
+        table: a3t_agent_tests
+        records:
+          - '${ $context._row }'
+        _resource: a3t/db_a3t_platform
+      metadata:
+        a3t:
+          policy:
+            op: write
+            resource:
+              type: Agent
+              id: '${ $context._in.id }'
+  - save_out:
+      set:
+        ok: true
+        set: '${ $context._row + {cases: ($context._row.cases | fromjson)} }'
+      then: end
+
+  # ═══ delete_set ════════════════════════════════════════════════════════════
+  # { action: delete_set, id, set_id }. Its results stay, to compare with.
+  - delete_set:
+      call: lancedb
+      with:
+        operation: delete
+        table: a3t_agent_tests
+        filter: '${ "id = ''" + ($context._in.set_id // "") + "'' AND agent_id = ''" + $context._in.id + "''" }'
+        _resource: a3t/db_a3t_platform
+      metadata:
+        a3t:
+          policy:
+            op: write
+            resource:
+              type: Agent
+              id: '${ $context._in.id }'
+      output:
+        as: '${ {ok: true, deleted: (.deleted // false)} }'
+      then: end
+
+  # ═══ run_case ══════════════════════════════════════════════════════════════
+  # { action: run_case, id, set_id, run_id, index, branch? }. One case: the agent
+  # answers it as it is now, the answer is checked, the result stored.
+  - run_ensure:
+      call: lancedb
+      with:
+        operation: create_table
+        table: a3t_agent_test_results
+        mode: create_if_not_exists
+        schema:
+          id: string
+          run_id: string
+          set_id: string
+          agent_id: string
+          case_index: string
+          question: string
+          kind: string
+          expected: string
+          answer: string
+          pass: string
+          why: string
+          output_check: string
+          duration_ms: string
+          tokens: string
+          cost_usd: string
+          agent_version: string
+          template_version: string
+          branch: string
+          by: string
+          at: string
+        _resource: a3t/db_a3t_platform
+  - run_set:
+      call: lancedb
+      with:
+        operation: query
+        table: a3t_agent_tests
+        filter: '${ "id = ''" + ($context._in.set_id // "") + "'' AND agent_id = ''" + $context._in.id + "''" }'
+        limit: 1
+        _resource: a3t/db_a3t_platform
+      metadata:
+        a3t:
+          policy:
+            op: write
+            resource:
+              type: Agent
+              id: '${ $context._in.id }'
+      export:
+        as: >-
+          ${ ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null) as $s
+             | $context + {_case: (if $s == null then null else (($s.cases // "[]") | try fromjson catch [] | .[($context._in.index // 0) | tonumber] // null) end)} }
+  - run_no_case:
+      if: '${ $context._case == null or $context._in.run_id == null }'
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 404
+          title: No such case
+          detail: '${ "run_case needs run_id, and a set " + (($context._in.set_id // "") | tostring) + " of " + $context._in.id + " with a case " + (($context._in.index // 0) | tostring) }'
+  - run_agent_row:
+      call: lancedb
+      with:
+        operation: query
+        table: agent_configs
+        filter: '${ "id = ''" + $context._in.id + "''" }'
+        limit: 1
+        _resource: a3t/db_a3t_platform
+      export:
+        as: >-
+          ${ ((if type == "array" then . else (.rows // .data // []) end) | .[0] // {}) as $r
+             | $context + {
+                 _tv: (($r.template_id // "") + "@" + ($r.template_version // "")),
+                 _llm: ((($r.resource_bindings // "{}") | try fromjson catch {} | .llm)
+                        // (($r.variables // "{}") | try fromjson catch {} | .llm_resource)
+                        // "a3t/llm_a3t_claude_cli_max"),
+                 _version: "" } }
+  # The version it answers as: every save of its settings is one (agent_versions).
+  - run_version:
+      try:
+        do:
+          - version_read:
+              call: lancedb
+              with:
+                operation: query
+                table: agent_versions
+                filter: '${ "agent_id = ''" + $context._in.id + "''" }'
+                limit: 100000
+                _resource: a3t/db_a3t_platform
+              export:
+                as: '${ $context + {_version: ((if type == "array" then . else (.rows // .data // []) end) | map((.version // "0") | tonumber) | max // null | if . == null then "" else tostring end)} }'
+      catch:
+        do:
+          - no_version:
+              set:
+                _version: ''
+              export:
+                as: '${ $context + . }'
+  - run_turn:
+      set:
+        _t0: '${ now }'
+        _turn: null
+        _failed: null
+        _verdict: null
+      export:
+        as: '${ $context + . }'
+  - run_ask:
+      try:
+        do:
+          - ask:
+              run:
+                workflow:
+                  namespace: a3t
+                  name: tmpl_a3t_agent
+                  input:
+                    message: '${ $context._case.question }'
+                    session_id: '${ $context._in.id + ":test-" + ($context._in.run_id | tostring) + "-" + (($context._in.index // 0) | tostring) }'
+              export:
+                as: '${ $context + {_turn: .} }'
+      catch:
+        do:
+          - ask_failed:
+              set:
+                _failed: '${ (($context.error // {}) | (.detail // .title // tostring)) | tostring }'
+              export:
+                as: '${ $context + . }'
+  - run_ms:
+      set:
+        _ms: '${ ((now - $context._t0) * 1000 | floor) | tostring }'
+        _answer: '${ (($context._turn // {}).content // "") | if type == "string" then . else tojson end }'
+      export:
+        as: '${ $context + . }'
+  # A rubric: the agent's own model judges the answer.
+  - run_judge:
+      if: '${ $context._failed == null and $context._case.kind == "rubric" }'
+      try:
+        do:
+          - judge:
+              call: llm
+              with:
+                system_prompt: 'You grade one answer of an AI agent against a rubric. Reply with JSON only, no other text: {"pass": true or false, "why": "one short sentence"}.'
+                prompt: '${ "Question:\n" + $context._case.question + "\n\nRubric (what a passing answer does):\n" + ($context._case.value | tostring) + "\n\nThe agent''s answer:\n" + $context._answer }'
+                temperature: 0
+                max_tokens: 300
+                _resource: '${ $context._llm }'
+              export:
+                as: '${ $context + {_verdict: ((.content // "") | tostring)} }'
+      catch:
+        do:
+          - judge_failed:
+              set:
+                _verdict: null
+              export:
+                as: '${ $context + . }'
+  - run_check:
+      if: '${ $context._failed == null }'
+      call: a3t:expect
+      with:
+        answer: '${ $context._answer }'
+        output: '${ ($context._turn // {}).output // null }'
+        expect: '${ $context._case }'
+        verdict: '${ $context._verdict }'
+      export:
+        as: '${ $context + {_res: .} }'
+  - run_failed:
+      if: '${ $context._failed != null }'
+      set:
+        _res:
+          pass: false
+          why: '${ "the agent did not answer: " + $context._failed }'
+      export:
+        as: '${ $context + . }'
+  - run_store:
+      set:
+        _result:
+          id: '${ "tr-" + ($context._in.run_id | tostring) + "-" + (($context._in.index // 0) | tostring) }'
+          run_id: '${ $context._in.run_id | tostring }'
+          set_id: '${ $context._in.set_id }'
+          agent_id: '${ $context._in.id }'
+          case_index: '${ ($context._in.index // 0) | tostring }'
+          question: '${ $context._case.question }'
+          kind: '${ $context._case.kind }'
+          expected: '${ (if $context._case.kind == "json_schema" then $context._case.schema else $context._case.value end) | if type == "string" then . else tojson end }'
+          answer: '${ $context._answer }'
+          pass: '${ ($context._res.pass // false) | tostring }'
+          why: '${ ($context._res.why // "") | tostring }'
+          output_check: '${ (($context._turn // {}).output_check // "") | tostring }'
+          duration_ms: '${ $context._ms }'
+          tokens: '${ (($context._turn // {}).usage // {}) | (((.prompt_tokens // 0) + (.completion_tokens // 0)) | tostring) }'
+          cost_usd: '${ ((($context._turn // {}).usage // {}).cost_usd // "") | tostring }'
+          agent_version: '${ $context._version }'
+          template_version: '${ $context._tv }'
+          branch: '${ $context._in.branch // "main" | tostring }'
+          by: '${ $context._who }'
+          at: '${ $context._now }'
+      export:
+        as: '${ $context + . }'
+  - run_insert:
+      call: lancedb
+      with:
+        operation: insert
+        table: a3t_agent_test_results
+        records:
+          - '${ $context._result }'
+        _resource: a3t/db_a3t_platform
+      metadata:
+        a3t:
+          policy:
+            op: write
+            resource:
+              type: Agent
+              id: '${ $context._in.id }'
+  - run_out:
+      set:
+        ok: true
+        result: '${ $context._result }'
+      then: end
+
+  # ═══ runs ══════════════════════════════════════════════════════════════════
+  # { action: runs, id, set_id?, limit? }. Its stored results, newest first: one run
+  # is the rows with its run_id.
+  - runs:
+      try:
+        do:
+          - runs_read:
+              call: lancedb
+              with:
+                operation: query
+                table: a3t_agent_test_results
+                filter: '${ "agent_id = ''" + $context._in.id + "''" + (if $context._in.set_id then " AND set_id = ''" + $context._in.set_id + "''" else "" end) }'
+                limit: '${ $context._in.limit // 5000 }'
+                _resource: a3t/db_a3t_platform
+              metadata:
+                a3t:
+                  policy:
+                    op: read
+                    resource:
+                      type: Agent
+                      id: '${ $context._in.id }'
+              export:
+                as: '${ $context + {_rows: (if type == "array" then . else (.rows // .data // []) end)} }'
+      catch:
+        do:
+          - runs_none:
+              set:
+                _rows: []
+              export:
+                as: '${ $context + . }'
+  - runs_out:
+      set:
+        ok: true
+        id: '${ $context._in.id }'
+        results: '${ $context._rows | sort_by([.at, ((.case_index // "0") | tonumber)]) | reverse }'
+      then: end

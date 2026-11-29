@@ -45,6 +45,7 @@ pub mod platform_db;
 pub mod policy_gate;
 pub mod org_policy;
 pub mod decision_log;
+pub mod people_names;
 pub mod router;
 pub mod gateway;
 pub mod shared_registry;
@@ -335,10 +336,16 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
         .unwrap_or_else(|| crate::agent_space::ORG_ADB.to_string());
     let topic = canvas_topic(&ns, &name);
     let id = format!("runtime-{ns}-{name}");
+    // An agent's deployment (`A3T_AGENT`): each message is a turn of that agent,
+    // not an agentless run of its turn flow (which would answer as the assistant).
+    let target = match std::env::var("A3T_AGENT").ok().filter(|a| !a.is_empty()) {
+        Some(agent_id) => TriggerTarget::A3tAgent { agent_id, message: None, conversation: None },
+        None => TriggerTarget::Workflow { namespace: fns.to_string(), name: fname.to_string(), input_mapping: None },
+    };
     let manager = flowr_ce_agents::trigger_manager();
     if let Some(t) = manager.get(&id).await {
         let same = matches!(&t.config, TriggerConfig::AdbTopic { resource: r, topic: tp, .. } if *r == resource && *tp == topic)
-            && matches!(t.targets.as_slice(), [TriggerTarget::Workflow { namespace, name, .. }] if namespace == fns && name == fname);
+            && t.targets.len() == 1 && same_target(&t.targets[0], &target);
         if same {
             info!(trigger = %id, topic = %topic, flow = %flow, "runtime: canvas trigger restored");
             return;
@@ -351,10 +358,10 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
         name: format!("canvas {ns}/{name}"),
         namespace: ns.clone(),
         config: TriggerConfig::AdbTopic { resource, topic: topic.clone(), filter: None, message_template: None, subscription: None },
-        targets: vec![TriggerTarget::Workflow { namespace: fns.to_string(), name: fname.to_string(), input_mapping: None }],
+        targets: vec![target],
         enabled: true,
         status: Default::default(),
-        description: Some("Runs the deployed flow once per message on the canvas topic (a3t-controller runtime).".into()),
+        description: Some("Runs the deployed flow (or agent) once per message on the canvas topic (a3t-controller runtime).".into()),
         display_name: None,
     };
     match manager.create(trigger).await {
@@ -366,6 +373,16 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
             }
         }
         Err(e) => warn!(trigger = %id, error = %e, "runtime: canvas trigger not created"),
+    }
+}
+
+/// Whether two runtime-trigger targets deliver to the same place.
+fn same_target(a: &flowr_ce_agents::triggers::types::TriggerTarget, b: &flowr_ce_agents::triggers::types::TriggerTarget) -> bool {
+    use flowr_ce_agents::triggers::types::TriggerTarget as T;
+    match (a, b) {
+        (T::Workflow { namespace: n1, name: f1, .. }, T::Workflow { namespace: n2, name: f2, .. }) => n1 == n2 && f1 == f2,
+        (T::A3tAgent { agent_id: a1, .. }, T::A3tAgent { agent_id: a2, .. }) => a1 == a2,
+        _ => false,
     }
 }
 
@@ -2203,8 +2220,13 @@ pub(crate) async fn handle_agent_tool_call(
     // ── Target decisions for direct MCP callers ──
     // `flow:deploy` on the Runtime and `resource:create` for a new pool. There is
     // no approver on this path, so an Ask degrades to a denial.
-    if !pre_authorized && (name == "deploy_flow" || name == "create_runtime") {
-        let req = if name == "deploy_flow" {
+    if !pre_authorized && (name == "deploy_flow" || name == "deploy_agent" || name == "create_runtime") {
+        let req = if name == "deploy_agent" {
+            let id = args.get("agent_id").and_then(|v| v.as_str()).unwrap_or_default();
+            crate::canvas::agent_deploy_request(storage.as_ref(), principal, id, &args)
+                .await
+                .map(|(req, ..)| req)
+        } else if name == "deploy_flow" {
             let ns = args.get("namespace").and_then(|v| v.as_str()).unwrap_or("a3t");
             let flow = args.get("name").and_then(|v| v.as_str()).unwrap_or_default();
             let rt = args.get("runtime").and_then(|v| v.as_str());
@@ -2419,6 +2441,19 @@ pub(crate) async fn handle_agent_tool_call(
                 },
             );
         }
+        "deploy_agent" => {
+            let Some(id) = args.get("agent_id").and_then(|v| v.as_str()).filter(|i| !i.is_empty()) else {
+                return Some(CallToolResult::error("agent_id is required".to_string()));
+            };
+            // Gated above (direct MCP) or in the agent loop (with an approver).
+            let body = json!({ "from": args.get("from"), "runtime": args.get("runtime") });
+            return Some(
+                match crate::canvas::op_deploy_agent(storage.as_ref(), principal.id(), id, &body).await {
+                    Ok(v) => CallToolResult::json(v),
+                    Err((_, e)) => CallToolResult::error(e.get("error").and_then(|v| v.as_str()).unwrap_or("not deployed").to_string()),
+                },
+            );
+        }
         "deploy_flow" => {
             let Some(n) = args.get("name").and_then(|v| v.as_str()) else {
                 return Some(CallToolResult::error("name is required".to_string()));
@@ -2458,10 +2493,20 @@ pub(crate) async fn handle_agent_tool_call(
         "get_agent_template" => Some(mcp_get_agent_template(storage, &args).await),
         "create_agent" => Some(mcp_create_agent(storage, principal, &args).await),
         "list_agents" => Some(mcp_list_agents(storage, principal, &args).await),
-        "get_agent" => Some(mcp_get_agent(storage, &args).await),
+        "get_agent" => Some(mcp_get_agent(storage, principal, &args).await),
         "delete_agent" => Some(mcp_delete_agent(storage, &args).await),
         "send_message" => Some(mcp_send_message(storage, principal, &args).await),
         "query_resource" => Some(mcp_query_resource(storage, &args).await),
+        // Who may erase is checked inside (agent_space::erasure), as for its REST route.
+        "forget_memory" => Some(match agent_space::erasure::erase(storage.as_ref(), principal, &args).await {
+            Ok(v) => CallToolResult::json(v),
+            Err(resp) => {
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                CallToolResult::error(v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string()))
+            }
+        }),
         _ => None,
     }
 }
@@ -2605,139 +2650,118 @@ async fn mcp_get_agent_template(storage: &Arc<dyn StorageBackend>, args: &Value)
     }
 }
 
+/// `create_agent` — the same agent the console's Agents › New makes: a record in
+/// `agent_configs`, made by `a3t/flow_a3t_agent_control` (action create) as the
+/// caller, so its project access and the flow's own policies apply as they do in
+/// the console. The template is resolved there: its id (or `ns/id`, `id@version`),
+/// at its current version unless one is pinned.
+///
+/// It creates the agent and nothing else: no resources, no triggers. Its first
+/// key is made by the flow, but the secret is not handed back here — a tool
+/// result is kept in the conversation and its memory, and a key must not be.
 async fn mcp_create_agent(
     storage: &Arc<dyn StorageBackend>,
     principal: &Principal,
     args: &Value,
 ) -> CallToolResult {
-    let template_ref = match args.get("template").and_then(|v| v.as_str()) {
-        Some(t) => t,
-        None => return CallToolResult::error("template is required".to_string()),
+    let input = match create_agent_input(args) {
+        Ok(i) => i,
+        Err(e) => return CallToolResult::error(e),
     };
-    let ns = args.get("namespace").and_then(|v| v.as_str()).unwrap_or("default");
-    let agent_id = args.get("agent_id").and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| Uuid::now_v7().to_string());
-    let config = args.get("config").cloned().unwrap_or(json!({}));
-    let triggers = args.get("triggers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-
-    // Resolve template
-    let template = match flowr_ce_agents::template_manager().resolve(ns, template_ref).await {
-        Some(t) => t,
-        None => return CallToolResult::error(format!("Template '{}' not found", template_ref)),
+    // The tool's own gate (write on the project) is the decision. The control
+    // flow's steps are platform machinery (its record writes): run them as the
+    // person the agent acts for, with no more than the agent's roles, as the
+    // console's Agents › New does — not as the agent, which the baseline keeps
+    // from writing data itself (UAT V1).
+    let actor = person_for(principal);
+    let r = flowr_mcp_core::tools::dispatch_tool_call(
+        storage.as_ref(), &actor, "execute_flow",
+        Some(json!({ "namespace": "a3t", "name": "flow_a3t_agent_control", "input": input })),
+    ).await;
+    let text = r.content.iter()
+        .map(|c| match c { flowr_mcp_core::protocol::ToolContent::Text { text } => text.as_str() })
+        .collect::<Vec<_>>().join("\n");
+    if r.is_error == Some(true) {
+        let reason = text.split_once("- Error: ").map(|(_, e)| e.trim()).unwrap_or(text.trim());
+        return CallToolResult::error(format!("create_agent failed: {reason}"));
+    }
+    let Some(out) = text.split_once("Output:\n").and_then(|(_, o)| serde_json::from_str::<Value>(o.trim()).ok()) else {
+        return CallToolResult::error(format!("create_agent failed: the agent control flow gave no result ({})",
+            text.lines().find(|l| l.contains("Status")).unwrap_or("no status").trim()));
     };
+    CallToolResult::json(created_agent_result(&out))
+}
 
-    // Merge template defaults with instance config
-    let mut merged_config = template.defaults.clone().unwrap_or(json!({}));
-    if let (Value::Object(base), Value::Object(overrides)) = (&mut merged_config, &config) {
-        for (k, v) in overrides {
-            base.insert(k.clone(), v.clone());
-        }
+/// The person an agent acts for, with no more than the agent's own roles (its
+/// ceiling already narrowed them); anyone else is themselves.
+fn person_for(principal: &Principal) -> Principal {
+    match principal {
+        Principal::Agent { on_behalf_of: Some(user), roles, memory_branch, session, .. } => Principal::Human {
+            user_id: user.clone(), roles: roles.clone(), memory_branch: memory_branch.clone(),
+            impersonated_by: None, session: session.clone(),
+        },
+        p => p.clone(),
     }
+}
 
-    // Store agent registration in state
-    // `owner` comes from the authenticated caller, never from `args` — an agent
-    // that could name its own owner could name whose authority bounds its grants.
-    // It is also written into `config.owner` so the agent handler sees it on the
-    // principal without a second lookup (AgentSettings::owner).
-    let owner = principal.id().to_string();
-    if let Value::Object(cfg) = &mut merged_config {
-        cfg.insert("owner".to_string(), Value::String(owner.clone()));
-    }
-    let agent_state = json!({
-        "agent_id": agent_id,
-        "template": template_ref,
-        "template_version": template.version,
-        "namespace": ns,
-        "config": merged_config,
-        "status": "active",
-        "owner": owner,
-        "created_by": owner,
-        "created_at": chrono::Utc::now().to_rfc3339(),
+/// The control flow's input for a `create_agent` call. Only what the tool
+/// declares is passed on: `org_id` and the creator come from the flow (the
+/// signed-in principal), never from the model.
+fn create_agent_input(args: &Value) -> Result<Value, String> {
+    let s = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
+    let template = s("template").ok_or("template is required: the template's id from list_agent_templates, e.g. \"tmpl_a3t_agent\"")?;
+    let project = s("project").ok_or("project is required: the project the agent belongs to, e.g. \"shop-demo\"")?;
+    let name = s("name").ok_or("name is required: the agent's function in a few words, e.g. \"acme_support\"")?;
+    let mut input = json!({
+        "action": "create",
+        "from": { "kind": "template", "id": template },
+        "mode": "template",
+        "name": name,
+        "project": project,
     });
-
-    if let Err(e) = storage.state().set(&format!("agent:config:{}", agent_id), agent_state, None).await {
-        return CallToolResult::error(format!("Failed to save agent config: {}", e));
+    if let Some(v) = s("version") { input["from"]["version"] = json!(v); }
+    if let Some(m) = s("agent_mode") { input["agent_mode"] = json!(m); }
+    match args.get("values") {
+        None | Some(Value::Null) => {}
+        Some(v @ Value::Object(_)) => input["values"] = v.clone(),
+        Some(_) => return Err("values must be an object, e.g. {\"system_prompt\": \"…\"}".to_string()),
     }
+    Ok(input)
+}
 
-    // Create triggers
-    let mut trigger_ids = Vec::new();
-    for trigger_def in &triggers {
-        let kind = trigger_def.get("kind").and_then(|v| v.as_str()).unwrap_or("webhook");
-        let trigger = match kind {
-            "webhook" => {
-                let default_path = format!("/agent/{}", agent_id);
-                let path = trigger_def.get("path").and_then(|v| v.as_str())
-                    .unwrap_or(&default_path);
-                flowr_ce_agents::Trigger {
-                    environment: None,
-                    id: Uuid::now_v7().to_string(),
-                    name: format!("{}-webhook", agent_id),
-                    namespace: "system".to_string(),
-                    config: flowr_ce_agents::TriggerConfig::Webhook {
-                        path: path.to_string(),
-                        method: None,
-                        secret: None,
-                        message_template: None,
-                    },
-                    targets: vec![flowr_ce_agents::TriggerTarget::Workflow {
-                        namespace: "system".to_string(),
-                        name: "tmpl_system_agent_engine".to_string(),
-                        input_mapping: None,
-                    }],
-                    enabled: true,
-                    status: flowr_ce_agents::TriggerStatus::Active,
-                    description: Some(format!("Agent {} webhook", agent_id)),
-                    display_name: None,
-                }
-            }
-            "cron" => {
-                let expression = trigger_def.get("expression").and_then(|v| v.as_str())
-                    .unwrap_or("*/5 * * * *");
-                flowr_ce_agents::Trigger {
-                    environment: None,
-                    id: Uuid::now_v7().to_string(),
-                    name: format!("{}-cron", agent_id),
-                    namespace: "system".to_string(),
-                    config: flowr_ce_agents::TriggerConfig::Cron {
-                        expression: expression.to_string(),
-                        timezone: None,
-                        message: format!("Cron trigger: {}", expression),
-                    },
-                    targets: vec![flowr_ce_agents::TriggerTarget::Workflow {
-                        namespace: "system".to_string(),
-                        name: "tmpl_system_agent_engine".to_string(),
-                        input_mapping: None,
-                    }],
-                    enabled: true,
-                    status: flowr_ce_agents::TriggerStatus::Active,
-                    description: Some(format!("Agent {} cron", agent_id)),
-                    display_name: None,
-                }
-            }
-            _ => continue,
-        };
-
-        let tid = trigger.id.clone();
-        match flowr_ce_agents::trigger_manager().create(trigger).await {
-            Ok(_) => trigger_ids.push(tid),
-            Err(e) => warn!(error = %e, "Failed to create trigger for agent"),
-        }
-    }
-
-    if !trigger_ids.is_empty() {
-        persist_triggers().await;
-    }
-
-    info!(agent_id = %agent_id, template = %template_ref, triggers = trigger_ids.len(), "Agent created");
-
-    CallToolResult::json(json!({
-        "agent_id": agent_id,
-        "template": template_ref,
-        "template_version": template.version,
-        "triggers": trigger_ids,
+/// What `create_agent` answers: the agent (id, project, template and version),
+/// its endpoints, and its key without the secret.
+fn created_agent_result(out: &Value) -> Value {
+    let agent = out.get("agent").cloned().unwrap_or(Value::Null);
+    let key = out.get("key").filter(|k| k.is_object()).map(|k| json!({
+        "id": k.get("id"), "name": k.get("name"), "prefix": k.get("prefix"),
+        "note": "Its first key was made; the secret is not shown in chat. Make a key to copy on the agent's Keys tab.",
+    }));
+    json!({
         "created": true,
-    }))
+        "id": agent.get("id"),
+        "name": agent.get("name"),
+        "namespace": agent.get("namespace"),
+        "template": agent.get("template_id"),
+        "template_version": agent.get("template_version"),
+        "status": agent.get("status"),
+        "status_meaning": agent_status_meaning(agent.get("status").and_then(|v| v.as_str()).unwrap_or("")),
+        "agent": agent,
+        "endpoints": out.get("endpoints"),
+        "key": key,
+    })
+}
+
+/// What an agent's status means for whether it answers — the wording of the
+/// agent's page (ui agentData.ts), so the chat and the console say the same.
+fn agent_status_meaning(status: &str) -> &'static str {
+    match status {
+        "draft" => "Draft: defined, not deployed. It answers on its endpoint now, through the shared runtime; deploying it gives it a runtime of its own.",
+        "active" | "deployed" => "Deployed: it answers on its endpoint from its own runtime.",
+        "paused" => "Paused: its deployment is paused, so its endpoint gives the paused response.",
+        "blocked" => "Blocked by its owner: it takes no calls until it is unblocked.",
+        _ => "",
+    }
 }
 
 /// Default tenant. The registry rows are scoped by `org_id`, matching what the
@@ -2761,51 +2785,61 @@ async fn mcp_list_agents(storage: &Arc<dyn StorageBackend>, principal: &Principa
     }
 }
 
-async fn mcp_get_agent(storage: &Arc<dyn StorageBackend>, args: &Value) -> CallToolResult {
-    let agent_id = match args.get("agent_id").and_then(|v| v.as_str()) {
-        Some(id) => id,
-        None => return CallToolResult::error("agent_id is required".to_string()),
+/// `get_agent` — one agent's record, what its status means, and its activity
+/// from its turn log (`a3t_agent_turns`): the figures its Metrics tab shows.
+async fn mcp_get_agent(storage: &Arc<dyn StorageBackend>, principal: &Principal, args: &Value) -> CallToolResult {
+    let Some(agent_id) = args.get("agent_id").and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()) else {
+        return CallToolResult::error("agent_id is required".to_string());
     };
+    let q = crate::handlers::call_lancedb::sql_quote(agent_id);
+    let rows = match crate::handlers::call_lancedb::query_platform_table(
+        storage.as_ref(), "agent_configs", Some(format!("id = {q} OR name = {q}")), 1).await {
+        Ok(r) => r,
+        Err(e) => return CallToolResult::error(format!("get_agent failed: the agents table could not be read: {e}")),
+    };
+    let rows = crate::access::filter_items(principal, flowr_policy::namespace::ItemKind::Agent, rows).await;
+    let Some(row) = rows.into_iter().next() else {
+        return CallToolResult::error(format!("No agent {agent_id} that you can see. list_agents gives the ids."));
+    };
+    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or(agent_id).to_string();
+    let turns = crate::handlers::call_lancedb::query_platform_table(
+        storage.as_ref(), "a3t_agent_turns",
+        Some(format!("agent_id = {}", crate::handlers::call_lancedb::sql_quote(&id))), 2000).await;
+    let activity = match turns {
+        Ok(t) => turn_activity(&t, &chrono::Utc::now().format("%Y-%m-%d").to_string()),
+        Err(e) => json!({ "error": format!("its turn log could not be read: {e}") }),
+    };
+    let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    CallToolResult::json(json!({
+        "id": id,
+        "name": row.get("name"),
+        "namespace": row.get("namespace"),
+        "status": status,
+        "status_meaning": agent_status_meaning(&status),
+        "activity": activity,
+        "config": row,
+    }))
+}
 
-    let config_key = format!("agent:config:{}", agent_id);
-    let session_key = format!("agent:session:{}", agent_id);
-
-    let mut config = storage.state().get(&config_key).await.ok().flatten();
-    let session = storage.state().get(&session_key).await.ok().flatten();
-
-    // Agents created through the console live in the registry table, not in the
-    // state store — without this, list_agents would show an agent that get_agent
-    // then claimed did not exist. Accept the id under either column.
-    if config.is_none() {
-        let q = crate::handlers::call_lancedb::sql_quote(agent_id);
-        let filter = format!("id = {q} OR name = {q}");
-        if let Ok(rows) = crate::handlers::call_lancedb::query_platform_table(
-            storage.as_ref(), "agent_configs", Some(filter), 1).await {
-            config = rows.into_iter().next();
-        }
-    }
-
-    match config {
-        Some(cfg) => {
-            let message_count = session.as_ref()
-                .and_then(|s| s.get("messages"))
-                .and_then(|m| m.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
-
-            CallToolResult::json(json!({
-                "agent_id": agent_id,
-                "config": cfg,
-                "session": {
-                    "active": session.is_some(),
-                    "message_count": message_count,
-                    "last_response": session.as_ref().and_then(|s| s.get("last_response")),
-                    "updated_at": session.as_ref().and_then(|s| s.get("updated_at")),
-                }
-            }))
-        }
-        None => CallToolResult::error(format!("Agent '{}' not found", agent_id)),
-    }
+/// An agent's figures from its turn rows — the same count the Metrics tab makes
+/// (flow_a3t_agent_control action turns): every turn, the failed ones (an
+/// outcome other than answered), today's (UTC), and the latest.
+fn turn_activity(turns: &[Value], today: &str) -> Value {
+    let at = |t: &Value| t.get("at").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let failed = turns.iter().filter(|t| {
+        let o = t.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
+        !o.is_empty() && o != "answered" && o != "null"
+    }).count();
+    let today_n = turns.iter().filter(|t| at(t).starts_with(today)).count();
+    let last = turns.iter().max_by_key(|t| at(t));
+    json!({
+        "source": "its turn log (a3t_agent_turns), as on its Metrics tab",
+        "turns": turns.len(),
+        "failed": failed,
+        "turns_today": today_n,
+        "last_turn_at": last.map(at),
+        "last_outcome": last.and_then(|t| t.get("outcome")).cloned(),
+    })
 }
 
 async fn mcp_delete_agent(storage: &Arc<dyn StorageBackend>, args: &Value) -> CallToolResult {
@@ -2999,6 +3033,18 @@ async fn run_worker(storage: Arc<dyn StorageBackend>) {
         if !engine_remote_enabled() {
             engine_remote::spawn_gateway(engine.clone());
             flowr_storage::engine::set_pool_router(router::route);
+            // The router reads the ledger (where each deployed agent and flow
+            // runs). Another console may deploy: follow its changes, as for triggers.
+            if std::env::var("FLOWR_REGISTRY_ADB").map(|u| !u.is_empty()).unwrap_or(false) {
+                let storage = storage.clone();
+                tokio::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+                    loop {
+                        tick.tick().await;
+                        ops::load(storage.as_ref()).await;
+                    }
+                });
+            }
         }
         install_inline_runner(storage.clone());
         return engine_worker::run(storage, engine, engine_worker::worker_pools()).await;
@@ -3116,7 +3162,7 @@ fn install_inline_runner(storage: Arc<dyn StorageBackend>) {
     flowr_mcp_core::tools::set_inline_runner(Arc::new(move |req: flowr_types::ExecutionRequest| {
         let storage = storage.clone();
         Box::pin(async move {
-            let pool = router::route(&req.namespace, &req.name);
+            let pool = router::route(&req.namespace, &req.name, &req.input);
             if !engine_worker::worker_pools().contains(&pool) {
                 return None;
             }
@@ -3441,5 +3487,79 @@ mod webhook_signature_tests {
         assert!(!webhook_signature_ok(secret, body, &sign("another-secret-0123456", body)), "another secret");
         assert!(!webhook_signature_ok(secret, body, "sha256=zz"), "not hex");
         assert!(!webhook_signature_ok(secret, body, &sign(secret, body).replace("sha256=", "")), "no scheme");
+    }
+}
+
+#[cfg(test)]
+mod agent_tool_tests {
+    use super::*;
+
+    #[test]
+    fn create_agent_runs_the_control_flow_as_the_person_with_the_agents_roles() {
+        let agent = Principal::Agent { agent_id: flowr_policy::AgentId("agent_a3t_assistant".into()), on_behalf_of: Some("jay".into()),
+            flow_id: None, roles: vec!["Viewer".into()], owner: None, memory_branch: None, session: None, via: vec![], project: None };
+        match person_for(&agent) {
+            Principal::Human { user_id, roles, impersonated_by, .. } => {
+                assert_eq!(user_id, "jay");
+                assert_eq!(roles, vec!["Viewer".to_string()], "never more than the agent carried");
+                assert!(impersonated_by.is_none());
+            }
+            p => panic!("expected the person, got {p:?}"),
+        }
+        let svc = Principal::service("svc");
+        assert!(matches!(person_for(&svc), Principal::Service { .. }), "anyone else is themselves");
+    }
+
+    #[test]
+    fn create_agent_passes_the_template_as_given_to_the_control_flow() {
+        let i = create_agent_input(&json!({"template": "tmpl_a3t_agent", "project": "shop-demo", "name": "acme_support",
+            "values": {"system_prompt": "Answer in JSON."}})).unwrap();
+        assert_eq!(i["action"], "create");
+        assert_eq!(i["from"], json!({"kind": "template", "id": "tmpl_a3t_agent"}), "no version: its current one");
+        assert_eq!((i["project"].as_str(), i["name"].as_str(), i["mode"].as_str()), (Some("shop-demo"), Some("acme_support"), Some("template")));
+        assert_eq!(i["values"]["system_prompt"], "Answer in JSON.");
+        assert!(i.get("org_id").is_none() && i.get("user_id").is_none(), "who and where come from the flow");
+        let pinned = create_agent_input(&json!({"template": "tmpl_a3t_agent", "version": "4.7.2", "project": "p", "name": "n"})).unwrap();
+        assert_eq!(pinned["from"]["version"], "4.7.2");
+    }
+
+    #[test]
+    fn create_agent_says_what_is_missing() {
+        assert!(create_agent_input(&json!({"project": "p", "name": "n"})).unwrap_err().contains("tmpl_a3t_agent"));
+        assert!(create_agent_input(&json!({"template": "t", "name": "n"})).unwrap_err().starts_with("project is required"));
+        assert!(create_agent_input(&json!({"template": "t", "project": "p"})).unwrap_err().starts_with("name is required"));
+        assert!(create_agent_input(&json!({"template": "t", "project": "p", "name": "n", "values": "x"})).is_err());
+    }
+
+    #[test]
+    fn a_created_agent_is_named_by_its_record_and_its_key_stays_out_of_the_chat() {
+        let out = json!({"ok": true,
+            "agent": {"id": "agent_shop_demo_acme_support", "name": "agent_shop_demo_acme_support", "namespace": "shop-demo",
+                      "template_id": "tmpl_a3t_agent", "template_version": "4.7.3", "status": "draft"},
+            "key": {"id": "k1", "name": "default", "prefix": "a3tk_123", "key": "a3tk_secret_value"},
+            "endpoints": {"control": "/agents/agent_shop_demo_acme_support"}});
+        let r = created_agent_result(&out);
+        assert_eq!((r["id"].as_str(), r["namespace"].as_str(), r["template_version"].as_str()),
+                   (Some("agent_shop_demo_acme_support"), Some("shop-demo"), Some("4.7.3")));
+        assert!(r["status_meaning"].as_str().unwrap().contains("shared runtime"));
+        assert!(!r.to_string().contains("a3tk_secret_value"), "the key's secret is not in the tool result");
+        assert_eq!(r["key"]["prefix"], "a3tk_123");
+    }
+
+    #[test]
+    fn activity_counts_the_turns_the_metrics_tab_counts() {
+        let t = |at: &str, o: &str| json!({"at": at, "outcome": o});
+        let turns = vec![t("2026-11-29T09:00:00Z", "answered"), t("2026-11-29T10:00:00Z", "max_iterations"),
+                         t("2026-11-28T10:00:00Z", "answered"), t("2026-11-29T11:00:00Z", "answered")];
+        let a = turn_activity(&turns, "2026-11-29");
+        assert_eq!((a["turns"].as_u64(), a["failed"].as_u64(), a["turns_today"].as_u64()), (Some(4), Some(1), Some(3)));
+        assert_eq!(a["last_turn_at"], "2026-11-29T11:00:00Z");
+        assert_eq!(turn_activity(&[], "2026-11-29")["turns"], 0);
+    }
+
+    #[test]
+    fn a_draft_is_said_to_answer_on_the_shared_runtime() {
+        let m = agent_status_meaning("draft");
+        assert!(m.contains("answers") && m.contains("shared runtime") && !m.contains("until"));
     }
 }

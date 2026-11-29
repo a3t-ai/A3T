@@ -133,6 +133,21 @@ impl Snapshot {
         self.contacts.get(user).cloned()
     }
 
+    /// Whether `a` and `b` share a space: the same person, an org both belong
+    /// to, or a project both are in (as its owner or a named member). Who may
+    /// see the other's name and email.
+    pub fn shares_space(&self, a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        let orgs_of = |u: &str| self.org_roles.keys().filter(|(_, m)| m == u).map(|(o, _)| o.clone()).collect::<std::collections::HashSet<_>>();
+        if !orgs_of(a).is_disjoint(&orgs_of(b)) {
+            return true;
+        }
+        let is_in = |p: &Project, u: &str| (p.owner_kind == "user" && p.owner_id == u) || p.members.iter().any(|(m, _)| m == u);
+        self.projects.values().any(|p| is_in(p, a) && is_in(p, b))
+    }
+
     /// Is `user` an admin or security admin of an org that `owner` belongs to
     /// (the org a personal space is part of)? An owner in no org: nobody but
     /// SuperAdmin oversees their space.
@@ -504,6 +519,15 @@ pub async fn audit_org(namespace: Option<&str>) -> String {
             .unwrap_or_else(platform),
         _ => platform(),
     }
+}
+
+/// The org that owns project `namespace` (its id), when an org does; `None` for
+/// a personal project or a namespace this pod doesn't know.
+pub async fn project_org(namespace: &str) -> Option<String> {
+    let g = PROJECT_GUARD.get()?;
+    let snap = g.snapshot().await;
+    let p = snap.projects.get(namespace).filter(|p| p.owner_kind == "org")?;
+    snap.orgs.get(&p.owner).cloned().or_else(|| Some(p.owner_id.clone()).filter(|id| !id.is_empty()))
 }
 
 /// Every org id this pod knows, for reading all of the decision logs.
@@ -887,6 +911,17 @@ mod tests {
     }
 
     #[test]
+    fn names_are_seen_by_who_shares_a_space() {
+        let s = snap();
+        assert!(s.shares_space("ann", "ann"), "yourself");
+        assert!(s.shares_space("ann", "bob"), "bob is a member of ann's project");
+        assert!(s.shares_space("bob", "carl"), "both in org acme");
+        assert!(s.shares_space("bob", "sec"));
+        assert!(!s.shares_space("ann", "carl"), "nothing in common");
+        assert!(!s.shares_space("dora", "bob"), "another org");
+    }
+
+    #[test]
     fn a_personal_space_is_part_of_its_owners_org() {
         let s = Snapshot::from_rows(
             &[json!({ "namespace": "carl-notes", "owner_kind": "user", "owner_id": "carl", "private": "true", "members": "[]" })],
@@ -1111,8 +1146,9 @@ pub async fn gate_ce_tool(storage: &Arc<dyn StorageBackend>, principal: &Princip
             let ns = ns_or("a3t");
             Some((effective_namespace(ItemKind::Flow, &ns, arg(args, "name"), "", ""), NsAccess::Write))
         }
-        "create_agent" => Some((ns_or("default"), NsAccess::Write)),
-        "get_agent" | "delete_agent" | "send_message" => {
+        // The agent goes in `project`; a call that names none is refused by the tool.
+        "create_agent" if !arg(args, "project").is_empty() => Some((arg(args, "project").to_string(), NsAccess::Write)),
+        "get_agent" | "delete_agent" | "send_message" | "deploy_agent" => {
             let id = arg(args, "agent_id");
             let row = crate::handlers::call_lancedb::query_platform_table(
                 storage.as_ref(), "agent_configs",

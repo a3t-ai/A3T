@@ -1,18 +1,21 @@
 <script lang="ts">
-  /// Releases — where it runs, its versions and its branches. A version is a
+  import { personName } from '$lib/stores/people.svelte.ts';
+  /// Releases — where it runs, its versions and its branches, and its tests. A version is a
   /// snapshot: its template version and a tag on its memory. A branch is a copy of
   /// its memory to try changes on: merged back when only procedures changed and
   /// nothing conflicts, or promoted to a new agent (evolve). Both are FlowR's
   /// /agents/{id}/versions and /branches, on the agent's memory space. Its
   /// deployment is real (deploy / undeploy; pausing is in Controls).
-  import { untrack, type Snippet } from 'svelte';
+  import { untrack } from 'svelte';
   import { opsApi, agentSpaceApi, type AgentVersion, type MemoryBranch } from '$lib/services/api';
   import { navigateTo } from '$lib/stores/panels.svelte.ts';
   import { factsOf, forksOf, envOf, ago, agentName, type AgentRec, type TemplateRec } from './agentData';
   import type { AgentLive } from './agentLive.svelte';
   import AgentTryIt from './AgentTryIt.svelte';
+  import AgentTests from './AgentTests.svelte';
+  import AgentDeploy from './AgentDeploy.svelte';
 
-  let { agent, templates, allAgents, live, canEdit, onopen, onmade, onchanged, notDeployed, branchForm = $bindable(false) }: {
+  let { agent, templates, allAgents, live, canEdit, onopen, onmade, onchanged, ongo, branchForm = $bindable(false) }: {
     agent: AgentRec & { created_at?: string };
     templates: TemplateRec[];
     allAgents: AgentRec[];
@@ -23,8 +26,8 @@
     onmade: (id: string) => void;
     /// The deployment changed: reload what is shown.
     onchanged: () => void;
-    /// How to deploy it when it is not deployed (the page's profile picker).
-    notDeployed: Snippet;
+    /// Open another of its tabs.
+    ongo?: (tab: string) => void;
     branchForm?: boolean;
   } = $props();
 
@@ -172,11 +175,11 @@
           <button class="link" onclick={() => (confirmUndeploy = false)}>Cancel</button></span></div>
       {/if}
       {#if opMsg}<p class="err">{opMsg}</p>{/if}
-    {:else if !live.loading}
-      {@render notDeployed()}
     {/if}
     {#if live.placeErr}<p class="dim">{live.placeErr}</p>{/if}
   </div>
+
+  <AgentDeploy {agent} {canEdit} {onchanged} {ongo} />
 
   {#if err}<p class="err">{err}</p>{/if}
   {#if msg}<p class="ok">{msg}</p>{/if}
@@ -207,7 +210,7 @@
     {#if versions?.length}
       <table class="tbl">
         <thead><tr><th>Version</th><th>Code</th><th>Memory</th><th>Note</th><th>By</th><th>When</th></tr></thead>
-        <tbody>{#each versions as v (v.version)}<tr><td class="mono k">v{v.version}</td><td class="mono">{v.template?.id}@{v.template?.version}</td><td class="mono">{v.memory?.tag ?? '—'}</td><td>{v.note || '—'}</td><td class="mono">{v.created_by}</td><td class="when">{ago(v.created_at)}</td></tr>{/each}</tbody>
+        <tbody>{#each versions as v (v.version)}<tr><td class="mono k">v{v.version}</td><td class="mono">{v.template?.id}@{v.template?.version}</td><td class="mono">{v.memory?.tag ?? '—'}</td><td>{v.note || '—'}</td><td title={v.created_by}>{personName(v.created_by)}</td><td class="when">{ago(v.created_at)}</td></tr>{/each}</tbody>
       </table>
     {:else if versions}<p class="dim">No versions yet. A version keeps its code version and a tag on its memory, to come back to.</p>{/if}
 
@@ -216,7 +219,7 @@
       {#each branches ?? [] as b (b.name)}
         <li class="card">
           <div class="row between">
-            <div class="row"><span class="tag dev">branch</span><b class="mono">{b.name}</b><span class="dim">{b.created_by}, {ago(Math.floor(b.point_ts / 1000))}</span></div>
+            <div class="row"><span class="tag dev">branch</span><b class="mono">{b.name}</b><span class="dim">{personName(b.created_by)}, {ago(Math.floor(b.point_ts / 1000))}</span></div>
             <div class="acts">
               <button class="btn2" disabled={!canEdit} onclick={() => (trying = trying === b.name ? '' : b.name)}>{trying === b.name ? 'Close' : 'Try it on this branch'}</button>
               <button class="btn2 primary" disabled={!canEdit || !!busy} onclick={() => review(b.name)}>Merge or promote…</button>
@@ -252,6 +255,8 @@
       {/each}
     </ul>
   {/if}
+
+  <AgentTests {agent} {branches} version={versions?.[0]?.version ?? null} {canEdit} />
 
   <h4>Forks <span class="count">{forks.length}</span></h4>
   <ul class="list">

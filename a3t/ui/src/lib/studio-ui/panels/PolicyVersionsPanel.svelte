@@ -11,6 +11,8 @@
   const org = $derived(doc ? orgPolicy.orgOf(doc.ref.project) : '');
   type H = { version: string; action: string; content: string; by: string; at: string };
   let rows = $state<H[]>([]);
+  /// Who, by name (ids the server doesn't name for you stay ids).
+  let names = $state<Record<string, string>>({});
   let err = $state('');
   let note = $state('');
   async function refresh() {
@@ -18,6 +20,7 @@
     const r = await orgPolicy.file(org, doc.ref.name);
     if (!r.ok) { err = r.error; rows = []; return; }
     err = ''; rows = r.data.history;
+    names = await orgPolicy.namesOf(rows.map((h) => h.by));
   }
   $effect(() => { void doc?.address; void doc?.saved; untrack(() => void refresh()); });
 
@@ -46,7 +49,7 @@
           <tr>
             <td class="mono">{h.version}{doc.data?.file?.version === h.version && isText(h) ? ' · now' : ''}</td>
             <td>{WHAT[h.action] ?? h.action}</td>
-            <td>{h.by}</td>
+            <td title={h.by}>{names[h.by] ?? h.by}</td>
             <td>{when(h.at)}</td>
             <td class="acts">{#if isText(h)}<button class="lnk" onclick={() => load(h)}>Load</button><button class="lnk" onclick={() => compareVersions(doc!, workspace, 'editor', h.version)}>Compare</button>{/if}</td>
           </tr>

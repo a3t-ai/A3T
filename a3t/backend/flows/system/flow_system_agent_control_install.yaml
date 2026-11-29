@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: flow_system_agent_control_install
-  version: '1.0.2'
+  version: '1.0.3'
   title: Install agent control
   metadata:
     description: >
@@ -14,7 +14,7 @@ document:
 
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 
 do:
   - create-relations:

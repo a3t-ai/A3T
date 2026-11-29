@@ -47,7 +47,7 @@
   }
 
   // The chat's context: the run on screen (read-only).
-  trackActiveItem(() => run ? { kind: 'run', namespace: run.namespace || undefined, name: `${run.flow || 'run'} (${run.run_id})`, id: run.run_id } : null);
+  trackActiveItem(() => run ? { kind: 'run', namespace: (run.agent ? run.project : run.namespace) || undefined, name: `${run.flow || 'run'} (${run.run_id})`, id: run.run_id } : null);
 
   const PHASE: Record<string, string> = { completed: 'completed', faulted: 'failed', cancelled: 'cancelled', running: 'running', pending: 'queued', waiting: 'waiting', suspended: 'paused' };
   const I = {
@@ -66,7 +66,8 @@
     { id: 'checkpoints', label: 'Resume points', icon: I.checkpoints, hint: 'Each completed step — re-run from one in debug' },
     { id: 'io', label: 'Input & output', icon: I.io, hint: 'What it was started with, and what it returned' },
   ]);
-  const meta = $derived(run ? `run · ${PHASE[run.phase] ?? run.phase} · ${run.namespace}` : 'run');
+  // An agent's turn: named by its agent, in the agent's project (it runs in the template's flow).
+  const meta = $derived(run ? `${run.agent ? 'agent turn' : 'run'} · ${PHASE[run.phase] ?? run.phase} · ${run.agent ? `${run.project ?? run.namespace} · ${run.namespace}/${run.flow}` : run.namespace}` : 'run');
 </script>
 
 <SlidePanel open={!!id} onclose={close}>
@@ -74,7 +75,7 @@
     <div class="panel-layout">
       <PropertiesTree icon={run?.phase === 'faulted' ? '✕' : run?.phase === 'completed' ? '✓' : '▶'}
         color={run?.phase === 'faulted' ? '#b42318' : run?.phase === 'completed' ? '#1a7158' : '#55514a'}
-        name={run?.flow ?? 'Run'} {meta} nodes={[]} {steps} activeNode={tab} onselect={(v) => (tab = v as View)} />
+        name={run?.agent ?? run?.flow ?? 'Run'} {meta} nodes={[]} {steps} activeNode={tab} onselect={(v) => (tab = v as View)} />
       <div class="panel-col"><div class="panel-content"><div class="pf">
         <WizardHead step={steps.find((s) => s.id === tab)} />
         <section class="agt">

@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { personName } from '$lib/stores/people.svelte.ts';
   import type { MappingRecord } from './mapperApi';
   import type { SourceKind } from '$lib/core/triggers/triggerSpec';
   /// What every mapping field of one trigger shares: its records, its samples,
@@ -141,7 +142,7 @@
 <div class="map">
   <div class="map-head">
     <span class="map-l">{label}</span><small>{hint}</small><span class="grow"></span>
-    {#if st.kind === 'approved'}<span class="tag prod" title="{st.rec.jq}">Approved v{st.rec.version} · {st.rec.by} · {when(st.rec.at)}</span>
+    {#if st.kind === 'approved'}<span class="tag prod" title="{st.rec.jq}">Approved v{st.rec.version} · {personName(st.rec.by)} · {when(st.rec.at)}</span>
     {:else if st.kind === 'changed'}<span class="tag sample" title="Approved: {st.rec.jq}">Changed since approval v{st.rec.version}</span>
     {:else if st.kind === 'proposed'}<span class="tag dev">Proposal waiting for review</span>
     {:else if st.kind === 'hand'}<span class="tag">Hand-written · not approved</span>{/if}
@@ -203,7 +204,7 @@
         <li class="ev" class:err={h.event === 'rejected'}>
           <span class="ic">{h.event === 'approved' ? `v${h.version}` : h.event === 'rejected' ? '✕' : '?'}</span>
           <div>
-            <div class="t">{h.event === 'approved' ? `Approved by ${h.by}` : h.event === 'rejected' ? `Rejected by ${h.by}` : `Proposed by ${MAPPER}, asked by ${h.by}`}{h.source === 'hand' && h.event === 'approved' ? ' (hand-written)' : ''}</div>
+            <div class="t">{h.event === 'approved' ? `Approved by ${personName(h.by)}` : h.event === 'rejected' ? `Rejected by ${personName(h.by)}` : `Proposed by ${MAPPER}, asked by ${personName(h.by)}`}{h.source === 'hand' && h.event === 'approved' ? ' (hand-written)' : ''}</div>
             <div class="m mono">{h.jq}</div>
             {#if h.reason}<div class="m">“{h.reason}”</div>{/if}
             {#if h.event === 'approved' && h.jq !== value}<button class="link" onclick={() => { value = h.jq; panel = 'none'; check = null; }}>Use this version</button>{/if}

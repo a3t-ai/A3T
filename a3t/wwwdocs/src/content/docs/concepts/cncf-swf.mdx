@@ -95,7 +95,7 @@ Values in `${ … }` are **jq** expressions over the task's input (`.`), with `$
 
 | Setting | What it does |
 |---|---|
-| `extends: system/flow_system_base@1.0.0` | Inherits the base flow: its error handler answers any uncaught failure in plain words, and logs it |
+| `extends: system/flow_system_base@1.0.1` | Inherits the base flow: its error handler answers any uncaught failure in plain words, and logs it |
 | `onError: <namespace>/<name>` | A flow of yours that handles any uncaught failure |
 | `durability: ephemeral` | Keeps only the run record, no step journal: after a crash the run is marked interrupted, not resumed. For quick request/response flows the caller retries. `transient` means the same |
 | `exposedTools`, `enabledTools` | The tools the flow declares it offers and uses. Policies read them as `principal.template.exposedTools`; a flow that `extends` a base can only narrow them |

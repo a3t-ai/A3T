@@ -4,6 +4,7 @@
 // All requests include Authorization: Bearer <token> when authenticated.
 
 import { API_BASE } from '$lib/config';
+import { rememberPeople } from '$lib/stores/people.svelte.ts';
 
 interface ApiResponse<T = any> {
   ok: boolean;
@@ -582,7 +583,7 @@ export const securityRoles = () => request<{ version: number; roles: any[] }>('/
 export type PolicyBroken = { kind: 'org' | 'agent'; owner: string; org?: string | null; errors: string[]; closed: string[]; since: string };
 
 export type AuditQuery = { org?: string; project?: string; agent?: string; principal?: string; action?: string; decision?: string; since_ms?: number; before_ms?: number; q?: string; limit?: number };
-export interface AuditPage { count: number; records: any[]; scope: string; orgs?: string[]; next_before_ms?: number | null; aql?: string; source?: string }
+export interface AuditPage { count: number; records: any[]; people?: Record<string, PersonName>; scope: string; orgs?: string[]; next_before_ms?: number | null; aql?: string; source?: string }
 /// GOV-11: access reviews of an org.
 export type AccessReview = { id: string; name: string; status: 'open' | 'closed'; created_by: string; created_at: string; closed_at?: string; items: number; pending: number; revoked: number };
 export type AccessReviewItem = { id: string; kind: 'org_role' | 'project_role' | 'agent_key'; subject: string; detail: string; target: any; decision: 'pending' | 'keep' | 'revoke'; decided_by?: string; decided_at?: string };
@@ -598,12 +599,20 @@ export const accessReviews = {
 /// AUD-4: an org's decision chains, checked (gaps, edits, anchors).
 export type AuditVerify = { ok: boolean; records: number; chains: number; unchained: number; gaps: any[]; edits: any[]; broken_links: any[]; anchors_checked: number; anchor_mismatch: any[]; note: string };
 
+/// A person as the console names them (GET /people/names, and the decision log's `people`).
+export type PersonName = { name: string; email: string; handle: string };
+export const peopleApi = {
+  /** Names for user ids: yourself, whoever shares an org or project with you (InfoSec: anyone). */
+  names: (ids: string[]) => request<{ people: Record<string, PersonName> }>(`/people/names?${new URLSearchParams({ ids: ids.join(',') })}`, { method: 'GET' }),
+};
+
 export const audit = {
   verify: (org: string, days = 7) => request<AuditVerify>(`/security/audit/verify?${new URLSearchParams({ org, days: String(days) })}`, { method: 'GET' }),
   query: (q: AuditQuery = {}) => {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
-    return request<AuditPage>(`/security/audit?${p}`, { method: 'GET' });
+    // The people its decisions name come with it: kept, so each shows by name.
+    return request<AuditPage>(`/security/audit?${p}`, { method: 'GET' }).then((r) => { if (r.ok) rememberPeople(r.data?.people); return r; });
   },
   /** Most-recent decisions, newest first. */
   recent: (limit = 100, denialsOnly = false, project?: string) =>
@@ -687,6 +696,19 @@ export const opsApi = {
     request(`/ops/runtimes/${enc(name)}/paused-response`, { method: 'PUT', body: JSON.stringify({ status }) }),
 };
 
+/** `GET /canvas/agents/:id`: what deploying one agent involves. */
+export interface AgentDeployView {
+  agent: { id: string; name: string; project: string; agentRef: string; flowRef: string };
+  canvas: { namespace: string; name: string; summary: any; spec: any } | null;
+  placement: { placedRuntime: string | null; matched: boolean; mode: string; namespace: string; error?: string } | null;
+  deployment: { id: string; runtime: string; state: string; canvas: string; mode: string; deployedAt: string; deployedBy: string } | null;
+  /** The one space every instance reads and writes, as its turns resolve it: its own
+   *  (`own`), the namespace its turn flow names (`agent`: its id), none (`off`:
+   *  ephemeral), or set by a turn flow of its own (`flow`). */
+  memory: { resource: string | null; namespace: string | null; own: boolean; source: 'own' | 'agent' | 'off' | 'flow'; defaultNamespace?: string };
+  presets: { namespace: string; name: string; description: string; mode: string; scaling: any; session: string }[];
+}
+
 // ── Canvas / deployment (flow deployment metadata) ──
 export const canvasApi = {
   /** List registered runtime pools (type_ref=runtime resources, typed). */
@@ -697,9 +719,18 @@ export const canvasApi = {
   /** Deploy a flow (CE: logical placement; EE: controller orchestration). */
   deploy: (ns: string, name: string) =>
     request(`/canvas/flows/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/deploy`, { method: 'POST' }),
-  /** Deploy a specific canvas resource (an agent's bound canvas) by name. */
+  /** Deploy a stored canvas by name (a flow's or an agent's). */
   deployResource: (ns: string, name: string) =>
     request(`/canvas/canvases/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/deploy`, { method: 'POST' }),
+  // ── Agents are deploy targets: each through a canvas of its own ──
+  /** An agent's deployment: its canvas, where it lands, its live record, its one memory space, the presets. */
+  agent: (id: string) => request<AgentDeployView>(`/canvas/agents/${encodeURIComponent(id)}`, { method: 'GET' }),
+  /** Make or change an agent's canvas: `spec` replaces it, `from` copies a preset's shape. */
+  putAgent: (id: string, body: { spec?: any; from?: string } = {}) =>
+    request<AgentDeployView>(`/canvas/agents/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  /** Deploy an agent (its canvas made first, from the body, when it has none). */
+  deployAgent: (id: string, body: { spec?: any; from?: string } = {}) =>
+    request<any>(`/canvas/agents/${encodeURIComponent(id)}/deploy`, { method: 'POST', body: JSON.stringify(body) }),
   /** Live deployment status from the A3T controller (EE); empty in CE. */
   deployments: () => request('/canvas/deployments', { method: 'GET' }),
   /** The published CanvasSpec JSON Schema (single source for authoring/verification). */
@@ -971,6 +1002,24 @@ export type CatalogueEntry = { id: string; label: string; tools?: string[]; acti
 export const securityCatalogue = () => request<{ verbs: Record<string, string>; permissions: CatalogueEntry[] }>('/security/catalogue');
 
 const ag = (id: string, rest = '') => `/agents/${encodeURIComponent(id)}${rest}`;
+
+/** Right to erasure (UAT A4): forget a person or a subject in an agent's memory or a project's. */
+export type EraseAsk = { by: 'person' | 'subject'; target: string; mentions?: boolean; reason?: string; confirm?: boolean };
+export type ErasePlace = { namespace: string; kind: 'agent' | 'branch' | 'project' | 'person'; agent: string | null; total: number;
+  counts?: Record<string, number>; forgotten?: Record<string, number>; remaining?: Record<string, number> };
+export type EraseReceipt = { id: string; at: string; status: 'done' | 'incomplete'; total: number; remaining: number; reason: string; note: string;
+  requested_by: { user: string; role: string; impersonated_by: string | null }; places: ErasePlace[];
+  scope?: { kind: string; project: string; agent?: string | null }; by?: string; target?: string };
+export type EraseAnswer = { scope: { kind: 'agent' | 'project'; project: string; agent: string | null }; by: 'person' | 'subject';
+  target: { user_id?: string; email?: string | null; subject?: string }; mentions: boolean; role: string;
+  preview?: boolean; places?: ErasePlace[]; total?: number; receipt?: EraseReceipt; receipt_error?: string };
+export type EraseScope = { agent: string } | { project: string };
+const eraseBase = (s: EraseScope) => 'agent' in s ? ag(s.agent, '/memory') : `/projects/${encodeURIComponent(s.project)}/memory`;
+export const memoryErasure = {
+  /** Without `confirm`, a preview: how many records each memory space holds. */
+  erase: (s: EraseScope, ask: EraseAsk) => request<EraseAnswer>(`${eraseBase(s)}/erase`, { method: 'POST', body: JSON.stringify(ask) }),
+  receipts: (s: EraseScope) => request<{ erasures: EraseReceipt[] }>(`${eraseBase(s)}/erasures`),
+};
 export const agentSpaceApi = {
   memory: (id: string) => request<{ namespace: string | null; own: boolean; resource: string }>(ag(id, '/memory')),
   register: (id: string) => request(ag(id, '/memory'), { method: 'PUT', body: JSON.stringify({ namespace: id }) }),
@@ -1011,7 +1060,8 @@ export async function execFlow(
   flowName: string,
   namespace: string,
   input: Record<string, any>,
-  opts: { maxPolls?: number; pollInterval?: number; silent?: boolean } = {},
+  /// `memoryBranch`: run it on that memory branch of the agents it calls (AC-6).
+  opts: { maxPolls?: number; pollInterval?: number; silent?: boolean; memoryBranch?: string } = {},
 ): Promise<{ ok: boolean; data?: any; error?: string }> {
   const maxPolls = opts.maxPolls ?? 20;
   const pollInterval = opts.pollInterval ?? 500;
@@ -1030,8 +1080,9 @@ export async function execFlow(
     }
   }
 
-  // A platform flow is a tool of an A3T agent: call it there.
-  const routed = a3tToolFor(actualFlowName, actualInput);
+  // A platform flow is a tool of an A3T agent: call it there (an agent tool runs
+  // on main, so a run on a memory branch goes to execute_flow, which carries it).
+  const routed = opts.memoryBranch ? null : a3tToolFor(actualFlowName, actualInput);
   if (routed) {
     const r = await agentTool(routed.agent, routed.tool, routed.args);
     if (!r.ok) {
@@ -1047,7 +1098,7 @@ export async function execFlow(
 
   try {
     // Step 1: Execute
-    const execRes = await mcpCall('execute_flow', { name: actualFlowName, namespace, input: actualInput });
+    const execRes = await mcpCall('execute_flow', { name: actualFlowName, namespace, input: actualInput, ...(opts.memoryBranch ? { memory_branch: opts.memoryBranch } : {}) });
     if (!execRes.ok) {
       end(span, false);
       const err = plainError(execRes.error ?? `Failed to execute ${flowName}`);
@@ -1216,14 +1267,33 @@ export type ChatSessionSummary = {
   updated_at: string;
 };
 
-/// The signed-in user's conversations, newest first. Never another user's: the
-/// server reads only the caller's own index.
+/// The signed-in user's conversations with any agent, newest first. Never
+/// another user's: the server reads only the caller's own index.
 export async function fetchChatSessions(): Promise<ChatSessionSummary[]> {
   const res = await request<{ sessions: ChatSessionSummary[] }>('/chat/sessions');
   if (!res.ok || !Array.isArray(res.data?.sessions)) return [];
-  // A designer's AI tab talks through the same /chat, but its exchanges are
-  // about one edit in one editor — not conversations to list in AI Chat.
-  return res.data!.sessions.filter((s) => !s.session_id.includes(':designer-'));
+  return res.data!.sessions;
+}
+
+/// The A3T UI agent: who AI Chat talks to.
+export const UI_AGENT = 'agent_a3t_assistant';
+
+/// Is this one of AI Chat's own conversations? AI Chat mints `session-…` ids and
+/// talks to the platform's agents only: the UI agent, a platform agent a
+/// SuperAdmin picked (`agent_a3t_…`, `agent_system_…`), or no agent at all (the
+/// assistant before it had a record). An agent's Chat tab (`try-…`), a designer's
+/// AI tab (`designer-…`) and the rules editor (`ask-…`) talk through the same
+/// /chat, but those are the agent's or the editor's, not AI Chat's.
+export function isAiChatSession(serverId: string): boolean {
+  const i = serverId.indexOf(':');
+  const agent = i < 0 ? '' : serverId.slice(0, i);
+  const id = i < 0 ? serverId : serverId.slice(i + 1);
+  return id.startsWith('session-') && (agent === '' || /^agent_(a3t|system)_[a-z0-9_]+$/.test(agent));
+}
+
+/// AI Chat's conversations, newest first.
+export async function fetchAiChatSessions(): Promise<ChatSessionSummary[]> {
+  return (await fetchChatSessions()).filter((s) => isAiChatSession(s.session_id));
 }
 
 /// One transcript as renderable turns. 404 covers both "no such session" and

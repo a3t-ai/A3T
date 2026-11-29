@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_profile
-  version: 1.2.0
+  version: 1.2.1
   title: Profile and handle
   metadata:
     description: >
@@ -20,7 +20,7 @@ document:
 # caller, so it keeps no step journal (spec §5.15).
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
     durability: transient
 do:
 - whoami:

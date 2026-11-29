@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_projects_install
-  version: 1.0.1
+  version: 1.0.2
   title: Install projects
   metadata:
     description: >
@@ -15,7 +15,7 @@ document:
       The caller becomes an admin of both. Idempotent. Superadmin only.
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 do:
 - whoami:
     set:

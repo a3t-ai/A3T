@@ -308,3 +308,13 @@ fn test_env_and_halt_are_refused() {
     assert_eq!(engine.eval(&json!({"a": [1, 2]}), "${ .a | map(. * 2) | add }", &scope).unwrap(), json!(6));
     assert!(engine.eval(&json!({}), "${ now }", &scope).unwrap().is_number());
 }
+
+// An evaluation error reads as jaq's message, not its Debug form (UAT Q4).
+#[test]
+fn test_eval_errors_read_as_words() {
+    let engine = ExpressionEngine::new();
+    let scope = Scope::new();
+    let e = engine.eval(&json!({"a": null}), "${ \"x\" + (.a | ascii_downcase) }", &scope).unwrap_err().to_string();
+    assert!(!e.contains("Str(") && !e.contains("Val("), "{e}");
+    assert!(e.contains("cannot") || e.contains("null"), "{e}");
+}

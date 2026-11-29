@@ -9,7 +9,21 @@ export type Bindings = {
   mcp_servers: string[]; enabled_tools: string[] | null; system_prompt: string; max_iterations: number; temperature: number;
   /// Its own hook flows by phase (on_turn_start … on_turn_end), "<project>/<flow>"; the engine runs them.
   hooks?: Record<string, string[]>;
+  /// The JSON Schema every answer must match, as JSON text ('' = free text), and how
+  /// often a reply that doesn't is sent back before the call fails.
+  output_schema?: string; output_retries?: number;
 };
+
+/// What is wrong with an output schema written as JSON text ('' = none, nothing wrong).
+export function schemaProblem(text: string | undefined): string {
+  const t = (text ?? '').trim();
+  if (!t) return '';
+  let o: any;
+  try { o = JSON.parse(t); } catch (e) { return `Not JSON: ${(e as Error).message}`; }
+  if (o === null || Array.isArray(o) || (typeof o !== 'object' && typeof o !== 'boolean')) return 'A JSON Schema is an object, e.g. {"type": "object", "properties": {…}}.';
+  if (typeof o === 'object' && 'type' in o && typeof o.type !== 'string' && !Array.isArray(o.type)) return '"type" is a name such as "object" or a list of them.';
+  return '';
+}
 
 export const MODES = ['session', 'persistent', 'ephemeral', 'reactive'] as const;
 
@@ -25,6 +39,8 @@ export const KEYS: { key: string; field: keyof Bindings; info: string }[] = [
   { key: 'memory', field: 'mode', info: 'session: per conversation · persistent: across conversations · ephemeral · reactive' },
   { key: 'temperature', field: 'temperature', info: '0 – 2' },
   { key: 'max_steps', field: 'max_iterations', info: 'Most tool-call rounds per message' },
+  { key: 'output_schema', field: 'output_schema', info: 'JSON Schema every answer must match (answers are JSON only); null = free text' },
+  { key: 'output_retries', field: 'output_retries', info: 'How often a reply that does not match is sent back (0 – 5)' },
   { key: 'served_by', field: 'target', info: 'Flow that runs each call (<project>/<name>)' },
   { key: 'endpoint', field: 'ep_path', info: 'Its webhook path: POST /webhook<endpoint>' },
 ];
@@ -39,6 +55,8 @@ export function toYaml(b: Bindings, header: string): string {
     memory: b.mode,
     temperature: Number(b.temperature),
     max_steps: Number(b.max_iterations),
+    output_schema: (() => { try { return b.output_schema?.trim() ? JSON.parse(b.output_schema) : null; } catch { return b.output_schema; } })(),
+    output_retries: Number(b.output_retries ?? 2),
     served_by: b.target || null,
     endpoint: b.ep_path || null,
   });
@@ -84,7 +102,13 @@ export function fromYaml(text: string, b: Bindings): { values: Bindings | null; 
     if (!(MODES as readonly string[]).includes(str('memory'))) issues.push({ line: at('memory'), level: 'error', message: `memory: one of ${MODES.join(', ')}` });
     else v.mode = str('memory');
   }
-  for (const [k, f, lo, hi] of [['temperature', 'temperature', 0, 2], ['max_steps', 'max_iterations', 1, 100]] as const) {
+  if ('output_schema' in o) {
+    const t = o.output_schema == null ? '' : typeof o.output_schema === 'string' ? o.output_schema : JSON.stringify(o.output_schema, null, 2);
+    const why = schemaProblem(t);
+    if (why) issues.push({ line: at('output_schema'), level: 'error', message: `output_schema: ${why}` });
+    else v.output_schema = t;
+  }
+  for (const [k, f, lo, hi] of [['temperature', 'temperature', 0, 2], ['max_steps', 'max_iterations', 1, 100], ['output_retries', 'output_retries', 0, 5]] as const) {
     if (!(k in o)) continue;
     const n = Number(o[k]);
     if (!Number.isFinite(n) || n < lo || n > hi) issues.push({ line: at(k), level: 'error', message: `${k}: a number from ${lo} to ${hi}` });

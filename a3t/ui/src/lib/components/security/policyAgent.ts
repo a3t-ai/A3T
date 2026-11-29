@@ -5,6 +5,7 @@
 // and saves them themselves — with a second approver where the org asks for
 // one. Nothing the agent writes is enforced until then.
 import { askAgentJson } from '$lib/components/triggers/mapperApi';
+import * as YAML from 'yaml';
 import { orgPolicy, securityCatalogue } from '$lib/services/api';
 
 export const POLICY_AGENT = 'agent_a3t_policy';
@@ -32,21 +33,38 @@ export async function checkDraft(org: string, files: DraftFile[]): Promise<strin
   return v.ok ? (v.data?.ok ? [] : (v.data?.errors ?? ['it does not check'])) : [v.error ?? 'the check failed'];
 }
 
+/// A drafted file for one project: it applies to that project only (the agent
+/// is told so; this holds it to that), and its description names the project.
+function forProject(f: DraftFile, project: string): DraftFile {
+  let doc: any;
+  try { doc = YAML.parse(f.yaml); } catch { return f; }
+  if (!doc || typeof doc !== 'object' || doc.kind !== 'a3t/policy') return f;
+  const at = doc.applies_to ?? {};
+  const only = Array.isArray(at.projects) && at.projects.length === 1 && at.projects[0] === project && !at.org;
+  if (only) return f;
+  // Tags, flows or agents narrow within the project; anything wider becomes the project.
+  const keep = Object.fromEntries(Object.entries(at).filter(([k]) => k === 'tags' || k === 'flows' || k === 'agents'));
+  doc.applies_to = { projects: [project], ...keep };
+  if (typeof doc.description === 'string' && !doc.description.includes(project)) doc.description = `${doc.description.replace(/\.$/, '')} (project ${project}).`;
+  return { ...f, yaml: YAML.stringify(doc), explanation: f.explanation.includes(project) ? f.explanation : `In project ${project}: ${f.explanation}` };
+}
+
 export async function draftPolicy(
   org: string,
   description: string,
-  ctx: { projects: string[]; files: string[]; roles: string[] },
+  ctx: { projects: string[]; files: string[]; roles: string[]; project?: string },
   signal?: AbortSignal,
 ): Promise<{ ok: true; draft: PolicyDraft } | { ok: false; error: string }> {
   const cat = await securityCatalogue();
   const catalogue = cat.ok ? (cat.data?.permissions ?? []).map((p: any) => ({ id: p.id, label: p.label, ...(p.enforced_by ? { console_only: true } : {}) })) : [];
   let last: PolicyDraft | null = null;
   for (let tries = 1; tries <= 3; tries++) {
-    const ask = { org, description, catalogue, roles: ctx.roles, projects: ctx.projects, files: ctx.files,
+    const ask = { org, description, catalogue, roles: ctx.roles, projects: ctx.project ? [ctx.project] : ctx.projects, files: ctx.files,
+      ...(ctx.project ? { project: ctx.project } : {}),
       ...(last ? { previous: last.files.map((f) => ({ path: f.path, yaml: f.yaml })), check_errors: last.errors } : {}) };
     const r = await askAgentJson(POLICY_AGENT, ask, signal);
     if (!r.ok) return r;
-    const files = filesOf(r.json);
+    const files = filesOf(r.json).map((f) => (ctx.project ? forProject(f, ctx.project) : f));
     if (!files.length) return { ok: false, error: 'It answered without a policy file.' };
     const errors = await checkDraft(org, files);
     last = { files, assumptions: (r.json?.assumptions ?? []).map(String), ok: errors.length === 0, errors, tries };

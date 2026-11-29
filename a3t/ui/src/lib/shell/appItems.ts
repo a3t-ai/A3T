@@ -5,9 +5,10 @@
 // a second copy would drift — which is the failure mode that already produced two
 // disagreeing resource-category counts.
 
-import { mcpCall, fetchChatSessions, opsApi, canvasApi } from '$lib/services/api';
+import { mcpCall, fetchAiChatSessions, opsApi, canvasApi } from '$lib/services/api';
 import { RESOURCE_CATEGORIES, categorize } from '$lib/core/resources/categories';
 import { displayName } from '$lib/core/naming';
+import { readableError } from '$lib/core/errors';
 import { namespacesFor, inContext, getProject, canvasKind, projectOf, itemProject, getProjects, getShowPlatform, getProfile, loadProjects, canSee, roleIn, type ListKind } from '$lib/stores/context.svelte.ts';
 
 export type AppItem = {
@@ -180,7 +181,7 @@ export async function loadAppItems(source: string): Promise<AppItem[]> {
 
 async function loadAll(source: string): Promise<AppItem[]> {
   if (source === 'sessions') {
-    const remote = await fetchChatSessions();
+    const remote = await fetchAiChatSessions();
     return remote.map((s) => ({
       id: splitServerId(s.session_id).id,
       label: s.title || 'Conversation',
@@ -516,22 +517,24 @@ async function loadAll(source: string): Promise<AppItem[]> {
     const res = await mcpCall('list_runs', { limit: 200 });
     if (!res.ok) throw new Error(res.error ?? 'list_runs failed');
     const PH: Record<string, string> = { faulted: 'failed', pending: 'queued', suspended: 'paused' };
+    // An agent's turn runs in its template's flow (a3t/tmpl_a3t_agent); it is the
+    // agent's work, so it is listed by the agent, in the agent's project.
     return rows(res.data, 'runs').map((r: any) => ({
-      id: r.run_id, label: r.flow ?? r.run_id,
-      namespace: itemProject('execution', r.namespace || undefined, r),
-      sub: [r.trigger, r.started_at || r.created_at ? relTime(r.started_at ?? r.created_at) : '', r.duration_us ? dur(r.duration_us) : '', r.error ? String(r.error).slice(0, 80) : ''].filter(Boolean).join(' · '),
+      id: r.run_id, label: r.agent ? `${displayName({ name: r.agent, namespace: r.project })} · turn` : (r.flow ?? r.run_id),
+      namespace: itemProject('execution', (r.agent ? r.project : r.namespace) || undefined, r),
+      sub: [r.trigger, r.started_at || r.created_at ? relTime(r.started_at ?? r.created_at) : '', r.duration_us ? dur(r.duration_us) : '', r.error ? readableError(String(r.error)).slice(0, 80) : ''].filter(Boolean).join(' · '),
       status: PH[r.phase] ?? r.phase,
     }));
   }
   return [];
 }
 
-/// The Runtime console's drill-down: host → runtime → deployed agents and flows.
+/// The Runtime console's drill-down: runtime → the agents and flows deployed on
+/// it (by name), then the FlowR processes of the cluster (by what they serve —
+/// console, gateway, a runtime, a sandbox — with the pod name as detail).
 ///
 /// Ids are typed (`host:` / `rt:` / `dep:`) because the page shows a different
-/// view for each level. In CE every runtime lives in the one flowr pod, so there is
-/// a single host; with the EE controller each runtime gets its own pods, and the
-/// same tree will show them under their own hosts.
+/// view for each level.
 const DEP_STATUS: Record<string, string> = {
   serving: 'active', paused: 'paused', 'runtime-paused': 'paused', hibernated: 'hibernated', unplaced: 'degraded',
 };
@@ -556,36 +559,38 @@ async function runtimeTree(): Promise<AppItem[]> {
   const res = await opsApi.overview();
   if (!res.ok) throw new Error(res.error || 'Could not load runtimes');
   const d = res.data ?? {};
-  const host = d.host?.host || 'flowr';
-  // Every FlowR of the cluster (each reports itself), then the runtimes they share.
-  const hosts: any[] = (d.hosts ?? []).length ? d.hosts : [d.host ?? { host }];
-  const gib = (b?: number | null) => (b ? `${(b / 1073741824).toFixed(b > 10 * 1073741824 ? 0 : 1)} GiB` : '?');
-  const out: AppItem[] = hosts.map((h: any, i: number) => ({
-    id: `host:${h.host}`, label: h.host, badge: 'H', badgeStyle: BADGE.host, depth: 0,
-    sub: [h.node?.name ? `node ${h.node.name}` : 'FlowR', h.node?.memTotalBytes ? `${gib((h.node.memTotalBytes ?? 0) - (h.node.memAvailableBytes ?? 0))} of ${gib(h.node.memTotalBytes)} used` : '',
-      i === hosts.length - 1 ? `${(d.runtimes ?? []).length} runtimes` : ''].filter(Boolean).join(' · '),
-  }));
+  const out: AppItem[] = [];
   const dep = (row: any, depth: number): AppItem => ({
     id: `dep:${row.deployment.id}`,
-    label: row.deployment.target,
+    label: row.label || row.deployment.target,
     badge: row.deployment.kind === 'agent' ? 'A' : 'F',
     badgeStyle: row.deployment.kind === 'agent' ? BADGE.agent : BADGE.flow,
-    sub: `${row.deployment.kind} · ${row.serving.replace('-', ' ')}`,
+    sub: [row.deployment.kind, row.serving.replace('-', ' '), row.deployment.mode === 'isolated' ? 'own sandbox' : ''].filter(Boolean).join(' · '),
     status: DEP_STATUS[row.serving],
     depth,
   });
   for (const r of d.runtimes ?? []) {
     const labels = Object.entries(r.runtime.labels ?? {}).map(([k, v]) => `${k}=${v}`).join(' ');
+    const agents = r.deployments.filter((x: any) => x.deployment.kind === 'agent').length;
     out.push({
-      id: `rt:${r.runtime.name}`, label: r.runtime.name, badge: 'R', badgeStyle: BADGE.runtime, depth: 1,
-      sub: [`${r.deployments.length} deployed`, labels].filter(Boolean).join(' · '),
+      id: `rt:${r.runtime.name}`, label: r.runtime.name, badge: 'R', badgeStyle: BADGE.runtime, depth: 0,
+      sub: [`${agents} agent${agents === 1 ? '' : 's'}, ${r.deployments.length - agents} flow${r.deployments.length - agents === 1 ? '' : 's'}`, labels].filter(Boolean).join(' · '),
       status: r.state,
     });
-    for (const row of r.deployments) out.push(dep(row, 2));
+    for (const row of r.deployments) out.push(dep(row, 1));
   }
   if ((d.unplaced ?? []).length) {
-    out.push({ id: 'rt:__unplaced', label: 'Unplaced', badge: '?', badgeStyle: BADGE.host, depth: 1, sub: 'runtime was removed', status: 'degraded' });
-    for (const row of d.unplaced) out.push(dep(row, 2));
+    out.push({ id: 'rt:__unplaced', label: 'Unplaced', badge: '?', badgeStyle: BADGE.host, depth: 0, sub: 'runtime was removed', status: 'degraded' });
+    for (const row of d.unplaced) out.push(dep(row, 1));
+  }
+  // The processes the runtimes run in, named for what they serve.
+  const hosts: any[] = (d.hosts ?? []).length ? d.hosts : d.host ? [d.host] : [];
+  const gib = (b?: number | null) => (b ? `${(b / 1073741824).toFixed(b > 10 * 1073741824 ? 0 : 1)} GiB` : '?');
+  for (const h of hosts) {
+    out.push({
+      id: `host:${h.host}`, label: h.label || 'FlowR', badge: 'H', badgeStyle: BADGE.host, depth: 0,
+      sub: [h.host, h.node?.name ? `node ${h.node.name}` : '', h.memory?.usedBytes ? `${gib(h.memory.usedBytes)} used` : ''].filter(Boolean).join(' · '),
+    });
   }
   return out;
 }

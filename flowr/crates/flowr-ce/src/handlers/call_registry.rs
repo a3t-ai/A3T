@@ -711,6 +711,22 @@ impl TaskHandler for RegistryHandler {
                     }
                 }
             }
+            // UAT F3: a new agent made from another (a fork or clone) carries its memory:
+            // `{from, into, memory: none | knowledge | all}` (agent_space::carry_memory).
+            "agent_memory_carry" => {
+                let store = storage(ctx)?;
+                let carry = crate::agent_space::Carry::parse(&s("memory")).map_err(|e| RuntimeError::task_failed(&task.name, e))?;
+                match crate::agent_space::carry_memory(store.as_ref(), &ctx.principal, &s("from"), &s("into"), carry).await {
+                    Ok(v) => Ok(TaskResult::new(v)),
+                    Err(resp) => {
+                        let status = resp.status();
+                        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                        let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                        let why = v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string());
+                        Err(RuntimeError::task_failed(&task.name, format!("its memory was not carried: {why}")))
+                    }
+                }
+            }
             "seed" => {
                 let store = storage(ctx)?;
                 seed_project(store.as_ref(), &ctx.principal, &s("from"), &s("to"))
@@ -725,6 +741,19 @@ impl TaskHandler for RegistryHandler {
                     .await
                     .map(TaskResult::new)
                     .map_err(|e| RuntimeError::task_failed(&task.name, e))
+            }
+            // What the caller may do in project `namespace` (none | read | run |
+            // write) and the org that owns it (null: a personal project), for flows
+            // that put something into a project the caller names (an agent made in
+            // another project or org).
+            "project_access" => {
+                let ns = s("namespace");
+                let g = flowr_policy::namespace::namespace_guard();
+                let access = if g.enforcing() { g.access(&ctx.principal, &ns).await } else { flowr_policy::namespace::NsAccess::Write };
+                Ok(TaskResult::new(json!({
+                    "namespace": ns, "access": crate::access::access_name(access),
+                    "org_id": crate::access::project_org(&ns).await,
+                })))
             }
             // A flow's releases, and which one callers without a pin get.
             "versions" => {

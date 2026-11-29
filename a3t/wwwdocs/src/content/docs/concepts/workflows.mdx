@@ -14,7 +14,7 @@ A flow is a YAML document in the [CNCF Serverless Workflow](../cncf-swf/) langua
 | A flow is `document.namespace` / `document.name` at `document.version` | e.g. `acme-support/flow_acme_support_refund` at `1.2.0` |
 | A released version never changes | Saving the same version with other content is refused (`version_exists`): give it a new version |
 | The newest save is the **active** version | Runs that don't pin a version use it. Older versions stay |
-| Pin a version | In `run: workflow`, with `version:`. A base flow is always pinned: `extends: system/flow_system_base@1.0.0` |
+| Pin a version | In `run: workflow`, with `version:`. A base flow is always pinned: `extends: system/flow_system_base@1.0.1` |
 | Roll back or forward | Make another version active: `update_flow` with `version`, or [`call: registry`](../../tasks/integration/#call-registry) `activate` |
 
 ## Starting a run

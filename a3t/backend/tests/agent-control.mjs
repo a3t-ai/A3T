@@ -7,8 +7,10 @@
  *   - create from a template and from an agent (inherit, clone); bad input refused;
  *   - get: record, relation, endpoints, visibility;
  *   - lineage: ancestors (agent, then template) and descendants;
- *   - relate (a fork made by FlowR), compare, merge (procedures into the source,
- *     through ADB) and the refusal for a fork whose config changed, evolve;
+ *   - forks as the console makes them and as FlowR does (POST /agents/{id}/fork):
+ *     compare, merge (procedures into the source's registered memory space,
+ *     through ADB), the refusals (config changed, not a fork), evolve;
+ *   - a memory branch: made, compared, merged into main, and promoted;
  *   - share, shares, shared_with (namespace and public), unshare.
  *
  *   node a3t/backend/tests/agent-control.mjs --adb <adb bin> --flowr <flowr EE bin>
@@ -98,7 +100,7 @@ try {
   const b64u = b => Buffer.from(b).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
   const jwt = c => { const h = b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' })), p = b64u(JSON.stringify(c)); return `${h}.${p}.${createHmac('sha256', secret).update(`${h}.${p}`).digest('base64url')}`; };
-  const BEARER = jwt({ sub: 'core-test', org: 'org-default', role: 'superadmin', email: 'core-test@localhost', name: 'core-test', aud: url, iat: now, exp: now + 7200 });
+  const BEARER = jwt({ sub: 'core-test', org: 'org-default', role: 'superadmin', email: 'core-test@localhost', name: 'core-test', aud: url, iss: url, sid: 'core-test-session', iat: now, exp: now + 7200 });
   console.log(`  ADB ${adbUrl}, FlowR ${url}, stub LLM :${llmPort}`);
 
   let rpc = 1;
@@ -128,6 +130,8 @@ try {
   };
 
   await must('create_resource', { namespace: 'a3t', name: 'adb', type_ref: 'adb', config: { url: adbUrl, flight_url: flightUrl } });
+  // The org's ADB, as an install names it (agent memory: agent_space::ORG_ADB).
+  await must('create_resource', { namespace: 'a3t', name: 'db_a3t_adb', type_ref: 'adb', config: { url: adbUrl, flight_url: flightUrl } });
   await must('create_resource', { namespace: 'a3t', name: 'db_a3t_platform', type_ref: 'platform-db', config: { backend: 'adb', url: adbUrl, flight_url: flightUrl } });
   for (const f of ['system/flow_system_base.yaml', 'system/flow_system_error_handler.yaml', 'system/flow_system_agent_control_install.yaml', 'a3t/flow_a3t_agent_control.yaml']) {
     const r = await tool('create_flow', { yaml: readFileSync(join(FLOWS, f), 'utf8') });
@@ -167,85 +171,127 @@ do:
   check('seed template', !(await run('a3t', 'ctl-test-seed', {})).isError);
   const ctl = input => run('a3t', 'flow_a3t_agent_control', { org_id: 'org-default', user_id: 'tester', ...input });
 
-  // ── create ──
-  let r = await ctl({ action: 'create', id: 'agt-parent', name: 'support-main', project: 'acme', from: { kind: 'template', id: 'tpl-support' }, values: { system_prompt: 'You help Acme customers.', llm_resource: 'a3t/x' } });
-  check('create from template', r.out?.ok === true && r.out?.agent?.id === 'agt-parent' && r.out?.relation?.kind === 'template', r.text);
-  check('  endpoints: control + data', r.out?.endpoints?.control === '/agents/agt-parent' && r.out?.endpoints?.data?.session_id === 'agt-parent:<session>', JSON.stringify(r.out?.endpoints));
-  r = await ctl({ action: 'create', id: 'agt-child', name: 'support-eu', from: { kind: 'agent', id: 'agt-parent' }, mode: 'inherit', values: { temperature: 0.2 } });
-  check('create inherit from agent', r.out?.ok === true && r.out?.relation?.kind === 'inherit', r.text);
-  r = await ctl({ action: 'get', id: 'agt-child' });
+  // ── create ── (an agent's id is its name, agent_<project>_<name>: a3t/NAMING.md)
+  const PARENT = 'agent_acme_support_main', CHILD = 'agent_acme_support_eu';
+  let r = await ctl({ action: 'create', name: 'support-main', project: 'acme', from: { kind: 'template', id: 'tpl-support' }, values: { system_prompt: 'You help Acme customers.', llm_resource: 'a3t/x', ep_path: `/agent/${PARENT}/chat` }, resource_bindings: { llm: 'a3t/x' } });
+  check('create from template', r.out?.ok === true && r.out?.agent?.id === PARENT && r.out?.relation?.kind === 'template', r.text);
+  check('  endpoints: control + data', r.out?.endpoints?.control === `/agents/${PARENT}` && r.out?.endpoints?.data?.session_id === `${PARENT}:<session>`, JSON.stringify(r.out?.endpoints));
+  r = await ctl({ action: 'create', name: 'support-eu', from: { kind: 'agent', id: PARENT }, mode: 'inherit', values: { temperature: 0.2 } });
+  check('create inherit from agent', r.out?.ok === true && r.out?.agent?.id === CHILD && r.out?.relation?.kind === 'inherit', r.text);
+  r = await ctl({ action: 'get', id: CHILD });
   check('get: values inherited and overridden', r.out?.agent?.variables?.system_prompt === 'You help Acme customers.' && r.out?.agent?.variables?.temperature === 0.2 && r.out?.agent?.namespace === 'acme', JSON.stringify(r.out?.agent));
-  check('get: relation and private by default', r.out?.relation?.parent?.id === 'agt-parent' && r.out?.visibility === 'private', JSON.stringify([r.out?.relation, r.out?.visibility]));
+  check('get: relation and private by default', r.out?.relation?.parent?.id === PARENT && r.out?.visibility === 'private', JSON.stringify([r.out?.relation, r.out?.visibility]));
   r = await ctl({ action: 'create', name: 'x', from: { kind: 'agent', id: 'agt-nope' } });
   check('create: unknown source refused', r.isError && /agt-nope/.test(r.text), r.text);
-  r = await ctl({ action: 'create', name: 'x', from: { kind: 'agent', id: 'agt-parent' }, mode: 'fork' });
-  check('create: fork goes through FlowR, refused here', r.isError && /fork/i.test(r.text), r.text);
 
   // ── relate replaces ──
-  await ctl({ action: 'create', id: 'agt-root', name: 'root', from: { kind: 'template', id: 'tpl-support' } });
-  await ctl({ action: 'create', id: 'agt-moved', name: 'moved', from: { kind: 'template', id: 'tpl-support' } });
-  r = await ctl({ action: 'relate', id: 'agt-moved', parent: { kind: 'agent', id: 'agt-root' }, relation: 'inherit' });
-  r = await ctl({ action: 'lineage', id: 'agt-moved' });
-  check('relate replaces the relation', JSON.stringify((r.out?.ancestors ?? []).map(a => a.id)) === JSON.stringify(['agt-root', 'tpl-support']), JSON.stringify(r.out));
-  r = await ctl({ action: 'lineage', id: 'agt-root' });
-  check('  one row per agent', (r.out?.descendants ?? []).filter(d => d.id === 'agt-moved').length === 1, JSON.stringify(r.out));
+  await ctl({ action: 'create', name: 'root', project: 'acme', from: { kind: 'template', id: 'tpl-support' } });
+  await ctl({ action: 'create', name: 'moved', project: 'acme', from: { kind: 'template', id: 'tpl-support' } });
+  r = await ctl({ action: 'relate', id: 'agent_acme_moved', parent: { kind: 'agent', id: 'agent_acme_root' }, relation: 'inherit' });
+  r = await ctl({ action: 'lineage', id: 'agent_acme_moved' });
+  check('relate replaces the relation', JSON.stringify((r.out?.ancestors ?? []).map(a => a.id)) === JSON.stringify(['agent_acme_root', 'tpl-support']), JSON.stringify(r.out));
+  r = await ctl({ action: 'lineage', id: 'agent_acme_root' });
+  check('  one row per agent', (r.out?.descendants ?? []).filter(d => d.id === 'agent_acme_moved').length === 1, JSON.stringify(r.out));
 
   // ── lineage ──
-  r = await ctl({ action: 'create', id: 'agt-grand', name: 'support-eu-de', from: { kind: 'agent', id: 'agt-child' }, mode: 'clone' });
-  r = await ctl({ action: 'lineage', id: 'agt-grand' });
-  check('lineage: ancestors up to the template', JSON.stringify((r.out?.ancestors ?? []).map(a => a.id)) === JSON.stringify(['agt-child', 'agt-parent', 'tpl-support']), JSON.stringify(r.out));
-  r = await ctl({ action: 'lineage', id: 'agt-parent' });
-  check('lineage: descendants', (r.out?.descendants ?? []).map(d => d.id).includes('agt-child'), JSON.stringify(r.out));
+  r = await ctl({ action: 'create', name: 'support-eu-de', from: { kind: 'agent', id: CHILD }, mode: 'clone' });
+  r = await ctl({ action: 'lineage', id: 'agent_acme_support_eu_de' });
+  check('lineage: ancestors up to the template', JSON.stringify((r.out?.ancestors ?? []).map(a => a.id)) === JSON.stringify([CHILD, PARENT, 'tpl-support']), JSON.stringify(r.out));
+  r = await ctl({ action: 'lineage', id: PARENT });
+  check('lineage: descendants', (r.out?.descendants ?? []).map(d => d.id).includes(CHILD), JSON.stringify(r.out));
 
-  // ── fork made by FlowR, then compare / merge / evolve ──
-  await must('create_flow', { yaml: `document: { dsl: '1.0.3', namespace: a3t, name: ctl-test-fork-row, version: '1.0.0' }
-do:
-  - row:
-      call: lancedb
-      with:
-        operation: insert
-        table: agent_configs
-        records:
-          - { id: '\${ .id }', org_id: org-default, name: '\${ .id }', template_id: tpl-support, template_version: '2.1.0', mode: persistent, variables: '\${ .variables }', resource_bindings: '{}', namespace: acme, status: draft, created_by: test, created_at: x, updated_at: x }
-        _resource: a3t/db_a3t_platform
-` });
-  const parentVars = JSON.stringify({ system_prompt: 'You help Acme customers.', llm_resource: 'a3t/x' });
-  await run('a3t', 'ctl-test-fork-row', { id: 'agt-fork-ok', variables: parentVars });
-  await run('a3t', 'ctl-test-fork-row', { id: 'agt-fork-changed', variables: JSON.stringify({ system_prompt: 'Different.', llm_resource: 'a3t/x' }) });
-  for (const id of ['agt-fork-ok', 'agt-fork-changed']) {
-    r = await ctl({ action: 'relate', id, parent: { kind: 'agent', id: 'agt-parent' }, relation: 'fork' });
-    check(`relate ${id}`, r.out?.ok === true, r.text);
-  }
-  await aql('STORE INTO PROCEDURAL (key = "proc-refund", name = "refund", pattern = "refund order", steps = "get_order then refund") NAMESPACE "acme--agt-fork-ok"');
-  await aql('STORE INTO PROCEDURAL (key = "proc-track", name = "track", pattern = "where is my order", steps = "get_order") NAMESPACE "acme--agt-fork-ok"');
-  await aql('STORE INTO PROCEDURAL (key = "proc-refund", name = "refund", pattern = "refund", steps = "old") NAMESPACE "acme--agt-parent"');
-  r = await ctl({ action: 'compare', id: 'agt-fork-ok' });
-  check('compare: procedures only → mergeable', r.out?.mergeable === true && r.out?.next === 'merge', JSON.stringify(r.out));
-  r = await ctl({ action: 'compare', id: 'agt-fork-changed' });
-  check('compare: config changed → evolve', r.out?.mergeable === false && (r.out?.changed ?? []).includes('values.system_prompt'), JSON.stringify(r.out));
-  r = await ctl({ action: 'merge', id: 'agt-fork-ok' });
-  check('merge: procedures into the source', r.out?.ok === true && r.out?.procedures === 2, r.text);
-  const merged = await aql('RECALL FROM PROCEDURAL NAMESPACE "acme--agt-parent" LIMIT 10');
+  // ── fork, then compare / merge / evolve ──
+  // A fork as the console makes it (Lineage → Fork: tool_a3t_agent_create, mode fork):
+  // the source's values plus its own endpoint and where it came from, and its memory
+  // in the space the flow registers for it.
+  const forkValues = id => ({ ep_path: `/agent/${id}/chat`, canvasRef: null, clonedFrom: null, forkedFrom: PARENT, inheritedFrom: null, fromName: PARENT });
+  const FORK = 'agent_acme_support_fork', CHANGED = 'agent_acme_support_changed';
+  r = await ctl({ action: 'create', name: 'support-fork', project: 'acme', from: { kind: 'agent', id: PARENT }, mode: 'fork', values: forkValues(FORK) });
+  check('create: a fork from an agent', r.out?.ok === true && r.out?.relation?.kind === 'fork', r.text);
+  r = await ctl({ action: 'create', name: 'support-changed', project: 'acme', from: { kind: 'agent', id: PARENT }, mode: 'fork', values: { ...forkValues(CHANGED), system_prompt: 'Different.' } });
+  check('create: a second fork, with other instructions', r.out?.ok === true, r.text);
+  const spaces = await rows('agent_memory', `agent_id = '${FORK}' OR agent_id = '${PARENT}'`);
+  check('  each has its memory space registered (its id)', spaces.length === 2 && spaces.every(s => s.namespace === s.agent_id), JSON.stringify(spaces));
+  await aql(`STORE INTO PROCEDURAL (key = "proc-refund", name = "refund", pattern = "refund order", steps = "get_order then refund") NAMESPACE "${FORK}"`);
+  await aql(`STORE INTO PROCEDURAL (key = "proc-track", name = "track", pattern = "where is my order", steps = "get_order") NAMESPACE "${FORK}"`);
+  await aql(`STORE INTO PROCEDURAL (key = "proc-refund", name = "refund", pattern = "refund", steps = "old") NAMESPACE "${PARENT}"`);
+  r = await ctl({ action: 'compare', id: FORK });
+  check('compare: its own endpoint and origin are no change → mergeable', r.out?.mergeable === true && r.out?.next === 'merge' && r.out?.memory?.from === FORK && r.out?.memory?.into === PARENT, JSON.stringify(r.out));
+  r = await ctl({ action: 'compare', id: CHANGED });
+  check('compare: instructions changed → evolve', r.out?.mergeable === false && JSON.stringify(r.out?.changed) === JSON.stringify(['values.system_prompt']), JSON.stringify(r.out));
+  r = await ctl({ action: 'compare', id: CHILD });
+  check('compare: an inherit is not a fork', r.isError && /only a fork/i.test(r.text), r.text);
+  r = await ctl({ action: 'merge', id: FORK });
+  check('merge: procedures into the source', r.out?.ok === true && r.out?.procedures === 2 && r.out?.into === PARENT, r.text);
+  const merged = await aql(`RECALL FROM PROCEDURAL NAMESPACE "${PARENT}" LIMIT 10`);
   check('  source has the new and the updated procedure', merged.length === 2 && merged.some(m => m.data?.key === 'proc-refund' && JSON.stringify(m.data?.steps) === JSON.stringify(['get_order then refund'])), JSON.stringify(merged.map(m => m.data)));
-  r = await ctl({ action: 'merge', id: 'agt-fork-changed' });
+  const ev = await rows('agent_events', `agent_config_id = '${PARENT}' AND event_type = 'merged'`);
+  check('  the source’s history says so', ev.length === 1 && JSON.parse(ev[0].payload).procedures === 2, JSON.stringify(ev));
+  r = await ctl({ action: 'merge', id: FORK });
+  check('merge again: the same procedures update in place', r.out?.ok === true && r.out?.procedures === 2 && (await aql(`RECALL FROM PROCEDURAL NAMESPACE "${PARENT}" LIMIT 10`)).length === 2, r.text);
+  r = await ctl({ action: 'merge', id: CHANGED });
   check('merge: refused when more than procedures changed', r.isError && /evolve/i.test(r.text), r.text);
-  r = await ctl({ action: 'evolve', id: 'agt-fork-changed' });
-  r = await ctl({ action: 'get', id: 'agt-fork-changed' });
-  check('evolve: relation evolved, ancestor kept', r.out?.relation?.kind === 'evolved' && r.out?.relation?.parent?.id === 'agt-parent', JSON.stringify(r.out?.relation));
+  r = await ctl({ action: 'evolve', id: CHANGED });
+  check('evolve: a fork that changed more', r.out?.ok === true && r.out?.from === PARENT, r.text);
+  r = await ctl({ action: 'get', id: CHANGED });
+  check('  relation evolved, ancestor kept', r.out?.relation?.kind === 'evolved' && r.out?.relation?.parent?.id === PARENT, JSON.stringify(r.out?.relation));
+  check('  its history says so', (await rows('agent_events', `agent_config_id = '${CHANGED}' AND event_type = 'evolved'`)).length === 1);
+  r = await ctl({ action: 'evolve', id: CHANGED });
+  check('evolve: not twice', r.isError && /already evolved/i.test(r.text), r.text);
+  r = await ctl({ action: 'evolve', id: CHILD });
+  check('evolve: an inherit is not a fork', r.isError && /only a fork/i.test(r.text), r.text);
+  r = await ctl({ action: 'merge', id: CHANGED });
+  check('merge: an evolved agent is not a fork any more', r.isError && /only a fork/i.test(r.text), r.text);
+
+  // A fork made by FlowR (POST /agents/{id}/fork copies the memory into
+  // <project>--<new id>), related by the flow: merge uses that space.
+  const rest = async (method, path, body) => { const x = await fetch(`${url}${path}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${BEARER}` }, body: body ? JSON.stringify(body) : undefined }); const t = await x.text(); let j = t; try { j = JSON.parse(t); } catch {} return { status: x.status, body: j }; };
+  let x = await rest('POST', `/agents/${PARENT}/fork`, { new_agent: { id: 'agent_acme_support_copy', name: 'agent_acme_support_copy' } });
+  check('REST fork: a copy with its memory', x.status === 201 && x.body?.agent?.id === 'agent_acme_support_copy', JSON.stringify(x.body).slice(0, 400));
+  const COPY = 'agent_acme_support_copy';
+  r = await ctl({ action: 'relate', id: COPY, parent: { kind: 'agent', id: PARENT }, relation: 'fork' });
+  await aql(`STORE INTO PROCEDURAL (key = "proc-cancel", name = "cancel", pattern = "cancel my order", steps = "cancel_order") NAMESPACE "acme--${COPY}"`);
+  r = await ctl({ action: 'compare', id: COPY });
+  check('  compare: reads its registered space', r.out?.mergeable === true && r.out?.memory?.from === `acme--${COPY}`, JSON.stringify(r.out));
+  r = await ctl({ action: 'merge', id: COPY });
+  check('  merge: its procedures (the copied ones and the new one) into the source', r.out?.ok === true && r.out?.procedures === 3, r.text);
+  check('  source has the new procedure', (await aql(`RECALL FROM PROCEDURAL NAMESPACE "${PARENT}" LIMIT 10`)).some(m => m.data?.key === 'proc-cancel'));
+
+  // ── a memory branch: made, written, compared, merged into main (Versions & deploy) ──
+  // The console's calls, in its order (AgentReleases.svelte): branch, conflicts, merge
+  // with main's offset from the comparison; then a second branch promoted to a new agent.
+  x = await rest('POST', `/agents/${PARENT}/branches`, { name: 'try1' });
+  check('branch: made', x.status === 201, JSON.stringify(x.body).slice(0, 400));
+  await aql(`STORE INTO PROCEDURAL (key = "proc-escalate", name = "escalate", pattern = "speak to a person", steps = "handoff") NAMESPACE "${PARENT}@try1"`);
+  check('  main does not see the branch’s write', !(await aql(`RECALL FROM PROCEDURAL NAMESPACE "${PARENT}" LIMIT 20`)).some(m => m.data?.key === 'proc-escalate'));
+  x = await rest('GET', `/agents/${PARENT}/branches/try1/conflicts`);
+  const clean = x.body?.clean ?? [];
+  check('  conflicts: the new procedure merges cleanly', x.status === 200 && clean.some(c => JSON.stringify(c).includes('proc-escalate')) && (x.body?.conflicts ?? []).length === 0, JSON.stringify(x.body).slice(0, 600));
+  x = await rest('POST', `/agents/${PARENT}/branches/try1/merge`, { main_offset: x.body?.main?.offset ?? 0, resolutions: [] });
+  check('merge a branch: into main', x.status === 200 && (x.body?.added ?? 0) + (x.body?.changed ?? 0) >= 1, JSON.stringify(x.body).slice(0, 600));
+  check('  main has the procedure', (await aql(`RECALL FROM PROCEDURAL NAMESPACE "${PARENT}" LIMIT 20`)).some(m => m.data?.key === 'proc-escalate'));
+  x = await rest('POST', `/agents/${PARENT}/branches/try1/merge`, { main_offset: 0, resolutions: [] });
+  check('  merging it again changes nothing', x.status === 200 && x.body?.added === 0 && x.body?.changed === 0, `${x.status} ${JSON.stringify(x.body).slice(0, 300)}`);
+  x = await rest('POST', `/agents/${PARENT}/branches`, { name: 'try2' });
+  await aql(`STORE INTO PROCEDURAL (key = "proc-vip", name = "vip", pattern = "vip customer", steps = "priority") NAMESPACE "${PARENT}@try2"`);
+  x = await rest('POST', `/agents/${PARENT}/branches/try2/promote`, { new_agent: { id: 'agent_acme_support_vip', name: 'agent_acme_support_vip' } });
+  check('promote a branch: a new agent with the branch’s memory', x.status === 201 && x.body?.agent?.id === 'agent_acme_support_vip', JSON.stringify(x.body).slice(0, 400));
+  check('  its memory has the branch’s procedure', (await aql('RECALL FROM PROCEDURAL NAMESPACE "acme--agent_acme_support_vip" LIMIT 20')).some(m => m.data?.key === 'proc-vip'));
+  check('  the source’s main does not', !(await aql(`RECALL FROM PROCEDURAL NAMESPACE "${PARENT}" LIMIT 20`)).some(m => m.data?.key === 'proc-vip'));
 
   // ── sharing ──
-  r = await ctl({ action: 'share', id: 'agt-parent', target: 'globex', rights: { call: true, fork: true } });
+  r = await ctl({ action: 'share', id: PARENT, target: 'globex', rights: { call: true, fork: true } });
   check('share with a namespace', r.out?.ok === true, r.text);
-  r = await ctl({ action: 'share', id: 'agt-parent', target: 'globex', rights: { call: true, inherit: true } });
-  r = await ctl({ action: 'shares', id: 'agt-parent' });
+  r = await ctl({ action: 'share', id: PARENT, target: 'globex', rights: { call: true, inherit: true } });
+  r = await ctl({ action: 'shares', id: PARENT });
   check('  sharing again replaces the rights', (r.out?.shares ?? []).length === 1 && r.out.shares[0].can_inherit === 'true' && r.out.shares[0].can_fork === 'false', JSON.stringify(r.out));
-  await ctl({ action: 'share', id: 'agt-child', target: '*' });
-  r = await ctl({ action: 'get', id: 'agt-child' });
+  await ctl({ action: 'share', id: CHILD, target: '*' });
+  r = await ctl({ action: 'get', id: CHILD });
   check('public visibility', r.out?.visibility === 'public', JSON.stringify(r.out?.visibility));
   r = await ctl({ action: 'shared_with', namespace: 'globex' });
-  check('shared_with: the namespace’s and public ones', JSON.stringify((r.out?.shares ?? []).map(s => s.agent_id).sort()) === JSON.stringify(['agt-child', 'agt-parent']), JSON.stringify(r.out));
-  await ctl({ action: 'unshare', id: 'agt-parent', target: 'globex' });
-  r = await ctl({ action: 'shares', id: 'agt-parent' });
+  check('shared_with: the namespace’s and public ones', JSON.stringify((r.out?.shares ?? []).map(s => s.agent_id).sort()) === JSON.stringify([CHILD, PARENT]), JSON.stringify(r.out));
+  await ctl({ action: 'unshare', id: PARENT, target: 'globex' });
+  r = await ctl({ action: 'shares', id: PARENT });
   check('unshare', (r.out?.shares ?? []).length === 0, JSON.stringify(r.out));
   r = await ctl({ action: 'nope' });
   check('unknown action refused', r.isError && /unknown action/i.test(r.text), r.text);

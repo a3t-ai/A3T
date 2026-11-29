@@ -5,7 +5,7 @@
   import { contextRev_ } from '$lib/stores/apps.svelte.ts';
   import SubmenuToggle from '$lib/components/shared/SubmenuToggle.svelte';
   import NewButton from '$lib/components/shared/NewButton.svelte';
-  // Canvas = per-flow deployment config (Option 1). Agents-style list of
+  // Canvas = a flow's or an agent's deployment config. Agents-style list of
   // canvases (My / Shared / Community); New/Edit opens the drag-drop designer.
   // Runtime pools (placement targets) are managed via the Runtimes popin.
   import { canvasApi, opsApi } from '$lib/services/api';
@@ -27,7 +27,8 @@
   const sharedCanvases = $derived(canvases.filter((c) => canvasKind(c) === 'shared'));
   let runtimes = $state<any[]>([]);
   let deployMsg = $state('');
-  // Live k8s deployment status from the controller, keyed by flowRef.
+  // Live state from the deployment ledger, keyed by the canvas it was placed
+  // from (`ns/name`) — never by flow: agents share turn flows.
   let live = $state<Record<string, any>>({});
   let controllerOn = $state(false);
 
@@ -49,7 +50,8 @@
       const rows = [...(ops.data?.runtimes ?? []).flatMap((r: any) => r.deployments), ...(ops.data?.unplaced ?? [])];
       const LABEL: Record<string, string> = { serving: 'serving', paused: 'paused', 'runtime-paused': 'runtime paused', hibernated: 'hibernated', unplaced: 'unplaced' };
       for (const row of rows) {
-        live[row.deployment.flowRef] = { phase: LABEL[row.serving] ?? row.serving, message: row.deployment.pauseReason ?? '', runtime: row.deployment.runtime };
+        const key = row.deployment.canvas || (row.deployment.kind === 'flow' ? `flow:${row.deployment.flowRef}` : '');
+        if (key) live[key] = { phase: LABEL[row.serving] ?? row.serving, message: row.deployment.pauseReason ?? '', runtime: row.deployment.runtime };
       }
     }
     if (cv.ok) {
@@ -59,16 +61,17 @@
         const cfg = r.config ?? {};
         const placement = cfg.placement ?? {};
         const placed = resolveRuntime(placement);
-        const flowRef = cfg.flowRef ?? '—';
+        const flowRef = cfg.flowRef || '—';
+        const agentId = cfg.agentRef ? String(cfg.agentRef).split('/').pop() : '';
         return {
           name: r.name, namespace: r.namespace, project: r.project, config: cfg,
-          flowRef,
+          flowRef, agentId,
           mode: placement.mode ?? 'shared',
           state: cfg.lifecycle?.state ?? 'running',
           session: cfg.lifecycle?.session ?? 'ephemeral',
           deps: (cfg.health?.dependsOn ?? []).length,
           placedRuntime: placed?.name ?? null,
-          live: live[flowRef] ?? null,
+          live: live[`${r.namespace}/${r.name}`] ?? (agentId ? null : live[`flow:${flowRef}`]) ?? null,
         };
       });
     } else {
@@ -134,9 +137,10 @@
   }
   async function deployCanvas(c: any) {
     const [ns, nm] = (c.flowRef || '').split('/');
-    if (!ns || !nm) { deployMsg = `${c.name}: no flowRef to deploy`; return; }
-    deployMsg = `Deploying ${c.flowRef}…`;
-    const res = await canvasApi.deploy(ns, nm);
+    if (!ns || !nm) { deployMsg = `${c.name}: a preset — copy it for a flow or an agent to deploy it`; return; }
+    deployMsg = `Deploying ${c.agentId ? `agent ${c.agentId}` : c.flowRef}…`;
+    // An agent's canvas deploys the agent; a flow's, the flow.
+    const res = c.agentId ? await canvasApi.deployAgent(c.agentId) : await canvasApi.deploy(ns, nm);
     if (res.ok && res.data?.deployed) {
       const ee = res.data?.edition === 'ee';
       deployMsg = ee
@@ -182,7 +186,7 @@
             icon={(c.name ?? '?').slice(0, 2).toUpperCase()}
             color="#3a6ea5"
             name={c.name}
-            description={c.flowRef === '—' ? 'preset — copy it to deploy a flow' : `flow ${c.flowRef}`}
+            description={c.agentId ? `agent ${c.agentId} · runs ${c.flowRef}` : c.flowRef === '—' ? 'preset — copy it to deploy a flow or an agent' : `flow ${c.flowRef}`}
             tags={c.live ? [c.mode, c.session, c.live.phase] : [c.mode, c.session, c.state]}
             meta={c.live ? (c.live.runtime || c.placedRuntime || c.mode) : (controllerOn ? 'not deployed' : (c.placedRuntime ? '→ ' + c.placedRuntime : 'no runtime'))}
             project={c.project ?? c.namespace}
@@ -196,7 +200,7 @@
       </div>
     {/snippet}
 
-    <FoldSection title="My Canvases" count={myCanvases.length} hint="Deploy a flow in this project">
+    <FoldSection title="My Canvases" count={myCanvases.length} hint="Deploy a flow or an agent in this project">
       {@render canvasCards(myCanvases)}
     </FoldSection>
     <FoldSection title="Presets" count={sharedCanvases.length} hint="Placement shapes every project can copy">
@@ -220,9 +224,6 @@
   .title-block { flex: 1; display: flex; align-items: center; gap: 10px; }
   .screen-title { font-family: var(--font-serif); font-size: 24px; font-weight: 500; letter-spacing: -0.02em; }
   .screen-actions { display: flex; gap: 8px; }
-  .btn { padding: 7px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-surface); color: var(--text-2); font-size: 13px; cursor: pointer; }
-  .btn:hover { background: var(--bg-subtle); }
-  .btn.runtime { background: var(--runtime-bg, #eaf3ee); color: var(--runtime, #1a7158); border-color: transparent; }
   .screen-body { flex: 1; overflow-y: auto; padding: 20px 32px 40px; }
   .deploy-banner { margin-bottom: 14px; font-size: 13px; color: var(--text-2); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; }
   .status-msg { padding: 20px; text-align: center; color: var(--text-4); font-size: 14px; }

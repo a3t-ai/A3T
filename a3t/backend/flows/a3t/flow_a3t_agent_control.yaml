@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.5.4'
+  version: '1.6.1'
   title: Agent control
   metadata:
     description: >
@@ -22,14 +22,15 @@ document:
       knows; the core recalls from it each turn). Changes (share, unshare, block,
       unblock, memory edits, attach, detach) are
       written to its history (agent_events).
-      Memory copies with history (fork, branch, promote) stay FlowR's REST routes
-      under /agents/{id}; this flow records the relation. See
+      A fork or clone carries the source's memory with memory: knowledge | all
+      (copied by FlowR, call: registry agent_memory_carry); branch and promote stay
+      FlowR's REST routes under /agents/{id}; this flow records the relation. See
       .ai/A3T_AGENTS_API_PLAN.md.
       Input: { action, org_id, user_id?, ... }. Output: { ok, ... }.
 
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
     durability: transient
 
 do:
@@ -73,11 +74,22 @@ do:
 
   # ═══ create ════════════════════════════════════════════════════════════════
   # { action: create, from: {kind: template|agent, id, version?}, mode?: template | inherit|clone|fork,
+  #   memory?: none | knowledge | all (a fork or clone: what it carries of the source's memory),
   #   name, project?, values?: {system_prompt, llm_resource, mcp_servers, enabled_tools, ...},
   #   agent_mode?: persistent|ephemeral|reactive }  — the id is the name, agent_<project>_<name>
+  # A template is named by its id (or name) as list_agent_templates gives it,
+  # "tmpl_a3t_agent"; "a3t/tmpl_a3t_agent" and "tmpl_a3t_agent@4.7.2" mean the
+  # same template. With no version it is the template's current one: for a
+  # built-in template, the version of its flow, not the copy in its row.
   - create:
       set:
-        _from: '${ $context._in.from // {} }'
+        _from: >-
+          ${ ($context._in.from // {}) as $f
+          | if ($f.kind // "") != "template" then $f
+            else (($f.id // "") | tostring | sub("^[A-Za-z0-9_.-]+/"; "")) as $r
+            | ([$r | capture("^(?<id>[^@:]+)[@:](?<v>.+)$")] | .[0]) as $p
+            | $f + {id: (($p // {}).id // $r)}
+              + (if $p != null and (($f.version // "") | tostring) == "" then {version: $p.v} else {} end) end }
         _rel: '${ $context._in.mode // (if (($context._in.from // {}).kind // "") == "template" then "template" else "inherit" end) }'
       export:
         as: '${ $context + . }'
@@ -88,18 +100,40 @@ do:
           type: https://a3t.io/errors/input
           status: 400
           title: Can't create the agent
-          detail: 'create needs from: {kind: template | agent, id}, a name, and a mode: template (from a template), or inherit | clone | fork (from an agent). To carry its memory, branch it (POST /agents/{id}/branches) and promote the branch.'
+          detail: 'create needs from: {kind: template | agent, id}, a name, and a mode: template (from a template), or inherit | clone | fork (from an agent).'
+  # A fork or clone may carry the source's memory: none (default), knowledge
+  # (semantic facts and procedures) or all (conversations too).
+  - create_memory_check:
+      if: '${ (($context._in.memory // "none") as $m | ["none", "knowledge", "all"] | index($m)) == null or (($context._in.memory // "none") != "none" and (["fork", "clone"] | index($context._rel)) == null) }'
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 400
+          title: Can't carry its memory
+          detail: 'memory is none, knowledge (its semantic facts and procedures) or all (its conversations too), and only a fork or clone of an agent carries memory.'
   - create_source_template:
       if: '${ $context._from.kind == "template" }'
       call: lancedb
       with:
         operation: query
         table: template_registry
-        filter: '${ "id = ''" + $context._from.id + "''" }'
-        limit: 1
+        filter: '${ "id = ''" + $context._from.id + "'' OR name = ''" + $context._from.id + "''" }'
+        limit: 50
         _resource: a3t/db_a3t_platform
       export:
-        as: '${ $context + {_src: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
+        as: >-
+          ${ $context + {_src: ((if type == "array" then . else (.rows // .data // []) end)
+             | ((map(select(.id == $context._from.id)) + map(select(.name == $context._from.id))) | .[0] // null))} }
+  # A built-in template's row points at its flow (spec_yaml "<namespace>/<tmpl_name>"):
+  # its current version is the flow's, which moves on while the row's copy stays.
+  - create_template_live:
+      if: '${ $context._from.kind == "template" and $context._src != null and ((($context._src.spec_yaml // "") | tostring) | test("^[A-Za-z0-9_.-]+/tmpl_[A-Za-z0-9_.-]+$")) }'
+      call: registry
+      with:
+        operation: template_specs
+        refs: '${ [ $context._src.spec_yaml ] }'
+      export:
+        as: '${ $context + {_src: ($context._src + {_flow: $context._src.spec_yaml} + ((.specs // {})[$context._src.spec_yaml] // {} | if .version then {version: .version} else {} end))} }'
   - create_source_agent:
       if: '${ $context._from.kind == "agent" }'
       call: lancedb
@@ -118,7 +152,30 @@ do:
           type: https://a3t.io/errors/input
           status: 404
           title: Source not found
-          detail: '${ "No " + $context._from.kind + " " + $context._from.id + " in this org." }'
+          detail: '${ "No " + $context._from.kind + " " + $context._from.id + " in this org." + (if $context._from.kind == "template" then " Name a template by its id as list_agent_templates gives it, e.g. tmpl_a3t_agent." else "" end) }'
+  # Where it goes: a project the caller may write to, in any org (SuperAdmin:
+  # every project). The agent belongs to that project's org (its memory space is
+  # on that org's ADB); a personal project keeps the org it was given.
+  - create_target:
+      call: registry
+      with:
+        operation: project_access
+        namespace: '${ ($context._in.project // (if $context._from.kind == "agent" then $context._src.namespace else null end) // "default") | tostring }'
+      export:
+        as: '${ $context + {_target: .} }'
+  - create_target_check:
+      if: '${ $context._target.access != "write" }'
+      raise:
+        error:
+          type: https://a3t.io/errors/forbidden
+          status: 403
+          title: Can't create the agent there
+          detail: '${ "Making an agent in project " + $context._target.namespace + " needs write access there." }'
+  - create_target_org:
+      set:
+        _org: '${ $context._target.org_id // $context._org }'
+      export:
+        as: '${ $context + . }'
   - create_exists:
       call: lancedb
       with:
@@ -186,7 +243,8 @@ do:
       set:
         _row: >-
           ${ ($context._src) as $s
-          | (if $context._from.kind == "agent" then (($s.variables // "{}") | try fromjson catch {} | del(.memory_namespace)) else {} end) as $base
+          | (if $context._from.kind == "agent" then (($s.variables // "{}") | try fromjson catch {} | del(.memory_namespace))
+             elif $s._flow != null then {target: $s._flow} else {} end) as $base
           | {
               id: $context._id,
               org_id: $context._org,
@@ -283,10 +341,48 @@ do:
                   input:
                     error: '${ $context.error }'
                     flow: a3t/flow_a3t_agent_control
-                    version: 1.5.0
+                    version: 1.6.0
                     run_id: '${ (($workflow // {}).id // "") | tostring }'
                     principal: '${ $context._who }'
                     step: create_space
+  # The source's memory, when asked (UAT F3): copied from its space (main, now)
+  # into the new one by FlowR (knowledge: ADB space_clone; all: AQL FORK, which
+  # also records the fork base for a later MERGE). The agent exists by now: a
+  # failure is in the answer (memory.error), not fatal.
+  - create_memory:
+      if: '${ ($context._in.memory // "none") != "none" }'
+      try:
+        do:
+          - memory_carry:
+              call: registry
+              with:
+                operation: agent_memory_carry
+                from: '${ $context._from.id }'
+                into: '${ $context._id }'
+                memory: '${ $context._in.memory }'
+              export:
+                as: '${ $context + {_carried: .} }'
+          - memory_event:
+              call: lancedb
+              with:
+                operation: insert
+                table: agent_events
+                records:
+                  - id: '${ $context._id + "-evt-memory-carried" }'
+                    agent_config_id: '${ $context._id }'
+                    event_type: memory_carried
+                    payload: '${ {by: $context._who, from: $context._from.id, memory: $context._in.memory, records: ($context._carried.records // 0)} | tojson }'
+                    created_at: '${ $context._now }'
+                _resource: a3t/db_a3t_platform
+              export:
+                as: '${ $context }'
+      catch:
+        do:
+          - memory_failed:
+              set:
+                _carried: '${ {memory: $context._in.memory, records: 0, error: ($context.error.detail // $context.error.title // "its memory was not carried")} }'
+              export:
+                as: '${ $context + . }'
   # Its first key: every call to its data plane needs a token, so it is made with
   # one ("default"). The key is in this answer only; FlowR keeps its hash.
   - create_key:
@@ -310,7 +406,7 @@ do:
                   input:
                     error: '${ $context.error }'
                     flow: a3t/flow_a3t_agent_control
-                    version: 1.5.0
+                    version: 1.6.0
                     run_id: '${ (($workflow // {}).id // "") | tostring }'
                     principal: '${ $context._who }'
                     step: create_key
@@ -322,6 +418,7 @@ do:
         key: '${ $context._key }'
         agent: '${ $context._row | del(.variables, .resource_bindings) }'
         relation: '${ {kind: $context._rel, parent: $context._from} }'
+        memory: '${ $context._carried // {memory: "none", records: 0} }'
         endpoints: >-
           ${ {
               control: ("/agents/" + $context._id),
@@ -498,8 +595,11 @@ do:
   # ═══ compare / merge ═══════════════════════════════════════════════════════
   # { action: compare | merge, id (the fork) }. A fork can merge back when only its
   # procedural memory differs: same template, version, instructions, model, tools.
-  # merge then copies its procedures into the source's memory through ADB, which
-  # sequences each write; episodes and facts stay with the fork.
+  # What names the agent rather than what it does (its endpoint, canvas, where it
+  # came from, description, environment) is not a difference. merge then copies its
+  # procedures into the source's memory through ADB, which sequences each write;
+  # episodes and facts stay with the fork. Each memory is the agent's registered
+  # space (agent_memory), else its id, where the core keeps it (as tmpl_a3t_agent).
   - compare:
       call: lancedb
       with:
@@ -518,6 +618,14 @@ do:
           status: 409
           title: Nothing to merge into
           detail: '${ ($context._in.id // "") + " was not made from another agent, so it has nothing to merge back into." }'
+  - compare_is_fork:
+      if: '${ $context._relrow.relation != "fork" }'
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 409
+          title: Not a fork
+          detail: '${ ($context._in.id // "") + " is a" + (if $context._relrow.relation == "inherit" then "n " else " " end) + $context._relrow.relation + " of " + $context._relrow.parent_id + ": only a fork merges back or evolves." }'
   - compare_rows:
       call: lancedb
       with:
@@ -533,16 +641,40 @@ do:
               _mine: ($r | map(select(.id == $context._in.id)) | .[0] // null),
               _theirs: ($r | map(select(.id == $context._relrow.parent_id)) | .[0] // null)
             } }
+  - compare_spaces:
+      try:
+        do:
+          - compare_space_rows:
+              call: lancedb
+              with:
+                operation: query
+                table: agent_memory
+                filter: '${ "agent_id = ''" + $context._in.id + "'' OR agent_id = ''" + $context._relrow.parent_id + "''" }'
+                limit: 2
+                _resource: a3t/db_a3t_platform
+              export:
+                as: '${ $context + {_spaces: ((if type == "array" then . else (.rows // .data // []) end) | map({key: .agent_id, value: .namespace}) | from_entries)} }'
+      catch:
+        do:
+          - compare_no_spaces:
+              set:
+                _spaces: {}
+              export:
+                as: '${ $context + . }'
   - compare_diff:
       set:
         _changed: >-
           ${ def vars: ((.variables // "{}") | try fromjson catch {});
-          ($context._mine // {}) as $a | ($context._theirs // {}) as $b
+          def rb: ((.resource_bindings // "{}") | try fromjson catch {});
+          ["memory_namespace", "ep_path", "canvasRef", "clonedFrom", "forkedFrom", "inheritedFrom", "fromName", "description", "environment"] as $naming
+          | ($context._mine // {}) as $a | ($context._theirs // {}) as $b
           | ($a | vars) as $va | ($b | vars) as $vb
+          | ($a | rb) as $ra | ($b | rb) as $rb
           | (["template_id", "template_version", "mode"] | map(select(($a[.] // "") != ($b[.] // ""))))
-            + ((($va | keys) + ($vb | keys)) | unique | map(select(. != "memory_namespace")) | map(select(($va[.] // null) != ($vb[.] // null))) | map("values." + .)) }
-        _src_ns: '${ (($context._theirs // {}).namespace // "default") + "--" + $context._relrow.parent_id }'
-        _fork_ns: '${ (($context._mine // {}).namespace // "default") + "--" + $context._in.id }'
+            + ((($va | keys) + ($vb | keys)) | unique | map(select(. as $k | ($naming | map(select(. == $k)) | length) == 0)) | map(select(($va[.] // null) != ($vb[.] // null))) | map("values." + .))
+            + ((($ra | keys) + ($rb | keys)) | unique | map(select(($ra[.] // null) != ($rb[.] // null))) | map("bindings." + .)) }
+        _src_ns: '${ $context._spaces[$context._relrow.parent_id] // $context._relrow.parent_id }'
+        _fork_ns: '${ $context._spaces[$context._in.id] // $context._in.id }'
       export:
         as: '${ $context + . }'
   - compare_done:
@@ -553,6 +685,7 @@ do:
         source: '${ $context._relrow.parent_id }'
         mergeable: '${ ($context._changed | length) == 0 }'
         changed: '${ $context._changed }'
+        memory: '${ {from: $context._fork_ns, into: $context._src_ns} }'
         carries: procedural
         next: '${ if ($context._changed | length) == 0 then "merge" else "evolve" end }'
       then: end
@@ -564,6 +697,24 @@ do:
           status: 409
           title: Can't merge
           detail: '${ "Only a fork whose procedures alone changed can merge back. Changed: " + ($context._changed | join(", ")) + ". Evolve it into its own agent instead." }'
+  # Merging changes the source's memory: the caller needs write access to it.
+  - merge_access:
+      call: lancedb
+      with:
+        operation: query
+        table: agent_configs
+        filter: '${ "id = ''" + $context._relrow.parent_id + "''" }'
+        limit: 1
+        _resource: a3t/db_a3t_platform
+      metadata:
+        a3t:
+          policy:
+            op: write
+            resource:
+              type: Agent
+              id: '${ $context._relrow.parent_id }'
+      export:
+        as: '${ $context }'
   - merge_read:
       call: adb
       with:
@@ -642,7 +793,26 @@ do:
 
   # ═══ evolve ════════════════════════════════════════════════════════════════
   # { action: evolve, id }. The fork keeps its parent as ancestor, as relation "evolved".
+  # Only a fork evolves (an agent already evolved, inherited or cloned is refused).
   - evolve:
+      call: lancedb
+      with:
+        operation: query
+        table: agent_relations
+        filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
+        limit: 1
+        _resource: a3t/db_a3t_platform
+      export:
+        as: '${ $context + {_relrow: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
+  - evolve_is_fork:
+      if: '${ $context._relrow == null or $context._relrow.parent_kind != "agent" or $context._relrow.relation != "fork" }'
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 409
+          title: Not a fork
+          detail: '${ ($context._in.id // "") + (if $context._relrow == null or $context._relrow.parent_kind != "agent" then " was not made from another agent" elif $context._relrow.relation == "evolved" then " has already evolved" else " is not a fork (" + $context._relrow.relation + ")" end) + ": only a fork evolves." }'
+  - evolve_update:
       call: lancedb
       with:
         operation: update
@@ -659,10 +829,23 @@ do:
             resource:
               type: Agent
               id: '${ $context._in.id }'
+  - evolve_event:
+      call: lancedb
+      with:
+        operation: insert
+        table: agent_events
+        records:
+          - id: '${ $context._in.id + "-evt-evolved-" + ((now * 1000 | floor) | tostring) }'
+            agent_config_id: '${ $context._in.id }'
+            event_type: evolved
+            payload: '${ {by: $context._who, from: $context._relrow.parent_id} | tojson }'
+            created_at: '${ $context._now }'
+        _resource: a3t/db_a3t_platform
   - evolve_done:
       set:
         ok: true
         id: '${ $context._in.id }'
+        from: '${ $context._relrow.parent_id }'
         relation: evolved
       then: end
 
@@ -870,6 +1053,8 @@ do:
         _ns: '${ $context._in.namespace // $context._space // $context._in.id // "" }'
         _lim: '${ $context._in.limit // 100 }'
         _mem: {}
+        _counts: {}
+        _errors: []
       export:
         as: '${ $context + . }'
   - memory_read:
@@ -883,7 +1068,7 @@ do:
                   - recall:
                       call: adb
                       with:
-                        query: '${ "RECALL FROM " + $_type + " ALL NAMESPACE \"" + $context._ns + "\" LIMIT " + ($context._lim | tostring) }'
+                        query: '${ "RECALL FROM " + $_type + " NAMESPACE \"" + $context._ns + "\" LIMIT " + ($context._lim | tostring) }'
                         _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
                       export:
                         # Each entry with its key and when it was stored, newest first.
@@ -892,11 +1077,22 @@ do:
                              ((.data.records // .data.data.records // .records // [])
                               | map({key: (.key // .data.key // null), at: (.metadata.created_at // .created_at // null), data: (.data // {})})
                               | sort_by(.at // "") | reverse)})} }
+                  # How many it holds, all of them (the entries above stop at the limit).
+                  - count:
+                      call: adb
+                      with:
+                        query: '${ "RECALL FROM " + $_type + " NAMESPACE \"" + $context._ns + "\" AGGREGATE COUNT(*) AS n" }'
+                        _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
+                      export:
+                        as: '${ $context + {_counts: ($context._counts + {($_type | ascii_downcase): (.data.values.n // .values.n // 0)})} }'
                 catch:
                   do:
+                    # Not read: said so (an error), never shown as an empty memory.
                     - none:
                         set:
                           _mem: '${ $context._mem + {($_type | ascii_downcase): []} }'
+                          _counts: '${ $context._counts + {($_type | ascii_downcase): null} }'
+                          _errors: '${ $context._errors + [{type: ($_type | ascii_downcase), error: ($context.error.detail // $context.error.title // "could not be read")}] }'
                         export:
                           as: '${ $context + . }'
   # The semantic spaces attached to it (variables.semantic_spaces), each read whole.
@@ -954,9 +1150,10 @@ do:
         ok: true
         id: '${ $context._in.id }'
         namespace: '${ $context._ns }'
-        counts: '${ $context._mem | with_entries(.value |= length) }'
+        counts: '${ $context._counts }'
         memory: '${ $context._mem }'
         attached: '${ $context._att }'
+        errors: '${ $context._errors }'
       then: end
 
   # ═══ memory edits and attached spaces ══════════════════════════════════════
@@ -1234,7 +1431,7 @@ do:
                   input:
                     error: '${ $context.error }'
                     flow: a3t/flow_a3t_agent_control
-                    version: 1.5.0
+                    version: 1.6.0
                     run_id: '${ (($workflow // {}).id // "") | tostring }'
                     principal: '${ $context._who }'
                     step: note_event

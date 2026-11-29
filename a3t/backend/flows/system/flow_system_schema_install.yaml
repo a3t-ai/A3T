@@ -2,11 +2,11 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_schema_install
-  version: 1.3.1
+  version: 1.3.2
   title: Install the platform tables
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 do:
 - create-orgs:
     call: lancedb
@@ -304,6 +304,62 @@ do:
         tool_hints: string
         degraded: string
         duration_ms: string
+        tokens_in: string
+        tokens_out: string
+        cost_usd: string
+        output_check: string
+      _resource: a3t/db_a3t_platform
+# Columns the turn log gained after it was made (tokens, cost, output check):
+# added to a table that already has rows; a no-op on a new one.
+- widen-agent-turns:
+    call: lancedb
+    with:
+      operation: add_columns
+      table: a3t_agent_turns
+      columns: [tokens_in, tokens_out, cost_usd, output_check]
+      _resource: a3t/db_a3t_platform
+# Agent test sets (a3t/flow_a3t_agent_tests): the saved cases, and each case's result per run.
+- create-agent-tests:
+    call: lancedb
+    with:
+      operation: create_table
+      table: a3t_agent_tests
+      mode: create_or_reset_empty
+      schema:
+        id: string
+        agent_id: string
+        name: string
+        cases: string
+        updated_by: string
+        updated_at: string
+      _resource: a3t/db_a3t_platform
+- create-agent-test-results:
+    call: lancedb
+    with:
+      operation: create_table
+      table: a3t_agent_test_results
+      mode: create_or_reset_empty
+      schema:
+        id: string
+        run_id: string
+        set_id: string
+        agent_id: string
+        case_index: string
+        question: string
+        kind: string
+        expected: string
+        answer: string
+        pass: string
+        why: string
+        output_check: string
+        duration_ms: string
+        tokens: string
+        cost_usd: string
+        agent_version: string
+        template_version: string
+        branch: string
+        by: string
+        at: string
       _resource: a3t/db_a3t_platform
 # The agents control plane (a3t/flow_a3t_agent_control): where each agent came from, and who it is shared with.
 - create-agent-relations:

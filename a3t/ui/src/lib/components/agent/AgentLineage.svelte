@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { MemoryCarry } from './AgentMakeFrom.svelte';
   /// Lineage: where the agent came from (template, then the agents it inherits from
   /// or was forked from), what came from it, and the forks that want to come back.
   /// A fork whose only change is procedural memory merges into its source (ADB
@@ -15,7 +16,7 @@
     /// A new agent being made from this one: its form opens here, inline.
     making?: 'clone' | 'fork' | 'inherit' | null;
     projects?: string[];
-    onmakefrom?: (name: string, project: string) => Promise<string | null>;
+    onmakefrom?: (name: string, project: string, memory: MemoryCarry) => Promise<string | null>;
     oncancelmake?: () => void;
   } = $props();
 

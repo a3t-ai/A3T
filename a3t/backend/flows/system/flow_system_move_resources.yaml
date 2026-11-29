@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_move_resources
-  version: 1.0.1
+  version: 1.0.2
   title: Move resources
   metadata:
     description: >
@@ -13,7 +13,7 @@ document:
       only reports. Superadmin only.
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
 do:
 - whoami:
     set:

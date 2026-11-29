@@ -24,7 +24,7 @@
   import { roles, roleLabel } from '$lib/core/auth/roles.svelte.ts';
 
   /// Rules at one level, for PolicyView.
-  type Lv = { owner: string; level: 'org' | 'personal' | 'project' | 'agent' | 'platform'; ownerLabel: string; project?: string; agent?: string | null;
+  type Lv = { owner: string; level: 'org' | 'personal' | 'project' | 'agent' | 'platform'; ownerLabel: string; project?: string; agent?: string | null; agentProject?: string;
     orgId?: string; canEdit: boolean; name: string; meta: string; icon: string; platformCedar?: string; startNew?: boolean };
 
   let view = $state<'level' | 'denied' | 'identity' | 'org' | 'agents' | null>(null);
@@ -69,7 +69,7 @@
       const la = await mcpCall('list_agents', {});
       polAgent = ((la.ok ? (la.data?.agents ?? la.data ?? []) : []) as any[]).find((a) => a.id === aid) ?? { id: aid, name: aid, namespace: '', mode: '', status: '' };
       const sp = await agentSpaceApi.security(aid);
-      lv = { owner: `agent:${aid}`, level: 'agent', ownerLabel: displayName(polAgent), agent: aid, canEdit: sp.ok && !!sp.data?.policy?.can_edit,
+      lv = { owner: `agent:${aid}`, level: 'agent', ownerLabel: displayName(polAgent), agent: aid, agentProject: polAgent.namespace ?? '', canEdit: sp.ok && !!sp.data?.policy?.can_edit,
         name: `${displayName(polAgent)} — rules`, meta: `agent · ${polAgent.namespace}`, icon: 'AR' };
       tab = 'rules'; view = 'level'; return;
     }
@@ -238,7 +238,7 @@
 <SlidePanel open={view !== null} onclose={close}>
   {#if view === 'level' && lv}
     {#key `${lv.owner}|${lv.project ?? ''}|${lv.startNew ? 'new' : ''}`}
-      <PolicyView owner={lv.owner} level={lv.level} ownerLabel={lv.ownerLabel} project={lv.project ?? ''} agent={lv.agent ?? null} orgId={lv.orgId ?? ''} canEdit={lv.canEdit}
+      <PolicyView owner={lv.owner} level={lv.level} ownerLabel={lv.ownerLabel} project={lv.project ?? ''} agent={lv.agent ?? null} agentProject={lv.agentProject ?? ''} orgId={lv.orgId ?? ''} canEdit={lv.canEdit}
         name={lv.name} meta={lv.meta} icon={lv.icon} platformCedar={lv.platformCedar ?? ''} startNew={!!lv.startNew} bind:tab settingsExtra={lv.agent && polAgent ? agentProfile : undefined} />
     {/key}
   {:else if view === 'denied'}

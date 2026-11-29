@@ -128,7 +128,7 @@ pub struct EngineCore {
     #[serde(skip)]
     live: HashMap<String, DateTime<Utc>>,
     #[serde(skip)]
-    router: Option<fn(&str, &str) -> String>,
+    router: Option<fn(&str, &str, &Value) -> String>,
     #[serde(skip)]
     fx: Effects,
 }
@@ -153,12 +153,12 @@ impl EngineCore {
 
     /// Pick pools for resumes and wake-ups with this router (FlowR's
     /// `pool_for`); without one, a run's tasks go to the pool its last task used.
-    pub fn with_router(mut self, router: fn(&str, &str) -> String) -> Self {
+    pub fn with_router(mut self, router: fn(&str, &str, &Value) -> String) -> Self {
         self.router = Some(router);
         self
     }
 
-    pub fn set_router(&mut self, router: Option<fn(&str, &str) -> String>) {
+    pub fn set_router(&mut self, router: Option<fn(&str, &str, &Value) -> String>) {
         self.router = router;
     }
 
@@ -334,7 +334,7 @@ impl EngineCore {
 
     fn pool_of(&self, s: &RunState) -> String {
         match self.router {
-            Some(route) => route(&s.row.namespace, &s.row.flow),
+            Some(route) => route(&s.row.namespace, &s.row.flow, &s.row.input),
             None => s.pool.clone(),
         }
     }

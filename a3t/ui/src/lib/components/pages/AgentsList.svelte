@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   import { type WizardStep } from '$lib/components/shared/WizardSteps.svelte';
   import WizardNav from '$lib/components/shared/WizardNav.svelte';
   import WizardHead from '$lib/components/shared/WizardHead.svelte';
@@ -33,6 +34,7 @@
   import SubmenuToggle from '$lib/components/shared/SubmenuToggle.svelte';
   import NewButton from '$lib/components/shared/NewButton.svelte';
   import { execFlow, mcpCall, canvasApi, agentTool } from '$lib/services/api';
+  import { apiBase } from '$lib/components/agent/agentApi';
   import { serverRef } from '$lib/services/mcpTools';
   import { readTemplate } from '$lib/components/templates/templateSpec';
   import { navigateTo, navigateToDetail, getActivePanel, openInStudio } from '$lib/stores/panels.svelte.ts';
@@ -66,12 +68,14 @@
   const sharedAgents = $derived(visibleAgents.filter((a) => a.created_by !== $currentUser?.id));
   /// New agents go into the selected project (`default` under "All projects").
   const newNamespace = () => getProject() || namespaceChoices()[0] || 'default';
-  /// Projects a new agent can go in: yours (not ones only exposed to you), the
-  /// selected one first; the current value stays listed even if it is none of them.
+  /// Projects a new agent (or a copy, fork or child) can go in: every project you
+  /// may write to, in any org (a SuperAdmin: all of them), not ones only exposed
+  /// to you; the selected one first; the current value stays listed even if it is
+  /// none of them.
   function namespaceChoices(current?: string): string[] {
-    const mine = getProjects().filter((p) => !p.platform && !(EXPOSED_ROLES as readonly string[]).includes(p.info?.role ?? '')).map((p) => p.name);
+    const mine = getProjects().filter((p) => !p.platform && !(EXPOSED_ROLES as readonly string[]).includes(p.info?.role ?? '') && canWriteIn(p.name)).map((p) => p.name);
     const sel = getProject();
-    const list = [...(sel ? [sel] : []), ...mine.filter((n) => n !== sel)];
+    const list = [...(sel && mine.includes(sel) ? [sel] : []), ...mine.filter((n) => n !== sel)];
     return current && !list.includes(current) ? [current, ...list] : list;
   }
   /// One entry per template release (name + version). A release passed on from
@@ -128,6 +132,33 @@
     }
   }
 
+  /// Instructions to start from, made from its template: the template's own
+  /// prompt when it has a plain one, else its name and what the template is for.
+  /// A new agent never starts with none (it would answer as nothing in particular).
+  function starterInstructions(): string {
+    const t = templates.find((x) => x.id === newAgent.template_id);
+    const own = String((t ? templateConfig(t.spec_yaml) : {}).system_prompt ?? '').trim();
+    if (own && !own.includes('${')) return own;
+    const name = agentName(newAgent.namespace, newAgent.name) || newAgent.name.trim() || 'this agent';
+    const what = String(newTplFacts.summary || newTplFacts.description || '').trim().replace(/\s+/g, ' ');
+    return [
+      `You are ${name}, an AI agent${t ? ` made from the ${t.name} template` : ''}.`,
+      what ? `What you are for: ${what}` : 'You answer the questions your callers send you, within your purpose.',
+      '',
+      'How you answer:',
+      '- Stay within your purpose. For anything else, say in one sentence that you can\'t help with that here.',
+      '- Be brief and accurate. If you don\'t know or can\'t check something, say so; never guess.',
+      '- Use a tool only when the question needs one, and only the tools you are given.',
+    ].join('\n');
+  }
+  // The starter follows the template and name until the instructions are edited.
+  $effect(() => {
+    if (!creatingNew || promptEdited) return;
+    void newAgent.template_id; void newAgent.name; void newAgent.namespace; void templates.length;
+    const text = starterInstructions();
+    untrack(() => { if (newAgent.system_prompt !== text) newAgent.system_prompt = text; });
+  });
+
   // When true, the slide-in panel is creating a not-yet-persisted agent. The
   // same panel serves both editing and creation; `agent` reflects the draft
   // (from newAgent) in create mode so the tree header updates as you type.
@@ -152,7 +183,10 @@
     name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
     mode: 'session', target: '', ep_path: '',
     llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [] as string[], enabled_tools: null as string[] | null,
+    system_prompt: '', temperature: 0.2,
   });
+  /// The instructions were written by hand: a template or name change no longer refills them.
+  let promptEdited = $state(false);
   let creating = $state(false);
   const newTplFacts = $derived(readTemplate(templates.find((t) => t.id === newAgent.template_id)?.spec_yaml));
 
@@ -161,7 +195,9 @@
     newAgent = {
       name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
       mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null,
+      system_prompt: '', temperature: 0.2,
     };
+    promptEdited = false;
     creatingNew = true;
     propNode = 'identity';
     makeKind = null;
@@ -172,8 +208,10 @@
   const agentSteps = $derived.by((): WizardStep[] => creatingNew ? [
     { id: 'identity', label: 'Template & name', hint: 'The template it is built from, its name, and the project it lives in', ok: !!agentName(newAgent.namespace, newAgent.name) && !!newAgent.namespace && !!newAgent.template_id,
       need: !newAgent.template_id ? 'Pick a template.' : !newAgent.name.trim() ? 'Name the agent.' : 'Pick a project.' },
+    { id: 'instructions', label: 'Instructions', hint: 'What it is told at the start of every conversation: its job, its limits, its tone. A starter from its template is filled in.',
+      ok: !!newAgent.system_prompt.trim(), need: 'Write its instructions.' },
     { id: 'behaviour', label: 'Model & tools', hint: 'The model it thinks with, the tools it may call, and whether it remembers' },
-    { id: 'serving', label: "How it's started", hint: 'Its endpoint and the flow that serves it — the template\'s choice is filled in' },
+    { id: 'serving', label: "How it's started", hint: 'How apps call it (POST /chat), its event webhook, and the flow that serves it' },
     { id: 'review', label: 'Review', hint: 'Check it, then create it. It is not deployed until you deploy it.' },
   ] : treeNodes.map((n) => ({ id: n.id, label: n.label, icon: n.icon, hint: AGENT_HINTS[n.id] })));
   const AGENT_HINTS: Record<string, string> = {
@@ -270,6 +308,15 @@
       const f = await mcpCall('list_flows', { namespace: ns });
       for (const w of (f.data?.workflows ?? [])) fl.push({ value: `${w.namespace ?? ns}/${w.name}`, label: `${w.namespace ?? ns}/${w.name}` });
     }
+    // The platform's own models, tool servers and agent flows: every agent may use
+    // them, though only platform admins can list the platform's namespace. Listed
+    // by name, so a valid platform resource never shows as "(unregistered)".
+    const pc = await mcpCall('list_platform_choices', {});
+    if (pc.ok && pc.data && typeof pc.data === 'object') {
+      for (const m of (pc.data.models ?? [])) llm.push({ value: m.ref, label: `${m.name} (${m.type}) · platform` });
+      for (const m of (pc.data.tool_servers ?? [])) mcp.push({ value: m.ref, label: `${m.name} · platform` });
+      for (const w of (pc.data.flows ?? [])) fl.push({ value: w.ref, label: w.title ? `${w.title} — ${w.ref}` : w.ref });
+    }
     // One entry per reference: projects can list the same shared resource.
     const once = (xs: { value: string; label: string }[]) => [...new Map(xs.map((x) => [x.value, x])).values()];
     llmResources = once(llm); mcpResources = once(mcp); flowOptions = once(fl);
@@ -314,9 +361,10 @@
     const res = await agentTool('agent_a3t_agents', 'tool_a3t_agent_create', {
       org_id: 'org-default', user_id: $currentUser?.id ?? '',
       id, name: newAgent.name, project: newAgent.namespace,
-      from: { kind: 'template', id: newAgent.template_id, version: newAgent.template_version },
+      // No version: the flow resolves the template's live version (the registry row's can be stale).
+      from: { kind: 'template', id: newAgent.template_id },
       mode: 'template', agent_mode: newAgent.mode,
-      values: { ...vars, llm_resource: newAgent.llm },
+      values: { ...vars, llm_resource: newAgent.llm, system_prompt: newAgent.system_prompt.trim() || starterInstructions(), temperature: Number(newAgent.temperature) },
       resource_bindings: { llm: newAgent.llm },
     });
     if (res.ok) {
@@ -332,7 +380,8 @@
         await loadTriggerOptions();
       }
       creatingNew = false;
-      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null };
+      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null, system_prompt: '', temperature: 0.2 };
+      promptEdited = false;
       await loadAgents();
       keepNewKey(res.data);
       selectAgent(id);
@@ -350,6 +399,8 @@
 
   /// Delete an agent, its endpoint and its own canvas. An error, or null.
   async function removeAgent(a: any): Promise<string | null> {
+    // Its own canvas (the one whose agentRef is it), read while the agent still exists.
+    const own = (await canvasApi.agent(a.id)).data?.canvas ?? null;
     const res = await execFlow('flow_a3t_agents-delete', 'a3t', { id: a.id, org_id: 'org-default' });
     if (!res.ok) return res.error ?? 'It was not deleted.';
     // Its lineage and shares go with it.
@@ -363,10 +414,8 @@
     const trig = list.find((t) => t?.name === chatTrigger(a.id)) ?? list.find((t) => t?.config?.path === ep);
     const left: string[] = [];
     if (trig?.id) { const r = await mcpCall('delete_trigger', { id: trig.id }); if (!r.ok) left.push(`its endpoint ${ep}`); }
-    // Its own canvas (made for it, bound by agentRef) — never a shared profile.
-    const own = canvases.find((c) => c.config?.agentRef === `a3t/${a.id}`);
-    if (own) { const r = await canvasApi.remove(own.namespace ?? 'a3t', own.name); if (!r.ok) left.push(`its canvas ${own.name}`); }
-    await Promise.all([loadAgents(), loadTriggerOptions(), loadCanvases()]);
+    if (own) { const r = await canvasApi.remove(own.namespace, own.name); if (!r.ok) left.push(`its canvas ${own.name}`); }
+    await Promise.all([loadAgents(), loadTriggerOptions()]);
     return left.length ? `Deleted, but ${left.join(' and ')} could not be removed.` : null;
   }
 
@@ -398,7 +447,7 @@
     makeKind = kind;
     goTab('lineage');
   }
-  async function makeFrom(name: string, project: string): Promise<string | null> {
+  async function makeFrom(name: string, project: string, memory: 'none' | 'knowledge' | 'all' = 'none'): Promise<string | null> {
     if (!agent || !makeKind) return null;
     const full = agentName(project, name);
     if (!full) return 'Use letters or digits.';
@@ -411,8 +460,8 @@
     const epPath = `/agent/${id}/chat`;
     const r = await agentTool('agent_a3t_agents', 'tool_a3t_agent_create', {
       org_id: 'org-default', user_id: $currentUser?.id ?? '',
-      id, name, project, from: { kind: 'agent', id: agent.id, version: agent.template_version }, mode: makeKind,
-      values: { ep_path: epPath, canvasRef: null, clonedFrom: makeKind === 'clone' ? agent.id : null, forkedFrom: makeKind === 'fork' ? agent.id : null, inheritedFrom: makeKind === 'inherit' ? agent.id : null, fromName: agent.name },
+      id, name, project, from: { kind: 'agent', id: agent.id, version: agent.template_version }, mode: makeKind, memory,
+      values: { ep_path: epPath, clonedFrom: makeKind === 'clone' ? agent.id : null, forkedFrom: makeKind === 'fork' ? agent.id : null, inheritedFrom: makeKind === 'inherit' ? agent.id : null, fromName: agent.name },
     });
     if (!r.ok) return r.error ?? 'It was not made.';
     const target = src.target || 'a3t/tmpl_a3t_agent';
@@ -425,7 +474,9 @@
     await Promise.all([loadAgents(), loadTriggerOptions()]);
     keepNewKey(r.data);
     selectAgent(id);
-    if (!t.ok) error = `It was made, but its endpoint was not: ${t.error}`;
+    const carried = (r.data as any)?.memory;
+    const problems = [!t.ok ? `its endpoint was not: ${t.error}` : '', carried?.error ? `its memory was not carried: ${carried.error}` : ''].filter(Boolean);
+    if (problems.length) error = `It was made, but ${problems.join('; and ')}`;
     return null;
   }
 
@@ -487,7 +538,7 @@
 
   /// What Configure and Settings edit: its model, instructions, tools, memory,
   /// name and description (and, kept as they are, the settings the Studio owns).
-  let bindings = $state<any>({ name: '', description: '', environment: '', mode: 'session', llm: '', target: '', ep_path: '', mcp_servers: [], system_prompt: '', max_iterations: 10, temperature: 0.7 });
+  let bindings = $state<any>({ name: '', description: '', environment: '', mode: 'session', llm: '', target: '', ep_path: '', mcp_servers: [], system_prompt: '', max_iterations: 10, temperature: 0.2, output_schema: '', output_retries: 2 });
   /// The saved bindings, to tell edits apart.
   let savedBindings = $state('');
   const bindDirty = $derived(!!savedBindings && JSON.stringify($state.snapshot(bindings)) !== savedBindings);
@@ -514,7 +565,10 @@
       llm,
       system_prompt: vars.system_prompt ?? String(tpl.system_prompt ?? '').trim(),
       max_iterations: vars.max_iterations ?? tpl.max_iterations ?? 10,
-      temperature: vars.temperature ?? tpl.temperature ?? 0.7,
+      temperature: vars.temperature ?? tpl.temperature ?? 0.2,
+      // Its output schema, as JSON text to edit ('' = it answers in text).
+      output_schema: vars.output_schema == null ? '' : typeof vars.output_schema === 'string' ? vars.output_schema : JSON.stringify(vars.output_schema, null, 2),
+      output_retries: vars.output_retries ?? 2,
       mcp_servers: mcp,
       target: vars.target ?? '',
       ep_path: vars.ep_path ?? '',
@@ -578,6 +632,11 @@
     vars.system_prompt = bindings.system_prompt;
     vars.max_iterations = Number(bindings.max_iterations);
     vars.temperature = Number(bindings.temperature);
+    const schema = String(bindings.output_schema ?? '').trim();
+    if (schema) {
+      try { vars.output_schema = JSON.parse(schema); } catch { savingBind = false; saveBindMsg = 'The output schema is not JSON.'; return; }
+      vars.output_retries = Number(bindings.output_retries ?? 2);
+    } else { delete vars.output_schema; delete vars.output_retries; }
     vars.mcp_servers = bindings.mcp_servers;
     vars.target = bindings.target;
     vars.ep_path = bindings.ep_path;
@@ -601,102 +660,19 @@
     else { saveBindMsg = res.error ?? 'Save failed'; }
   }
 
-  // ── Agent → Canvas (deploy): pick a profile preset, clone it bound to this
-  //    agent (two-way refs), review/edit in the designer, deploy. ──────────────
-  let canvases = $state<any[]>([]);
-  let canvasBusy = $state('');
-  let canvasMsg = $state('');
-  let pickedPreset = $state('');
-
-  let presets = $derived(canvases.filter((c) => !(c.config?.flowRef)));
-  let boundCanvas = $derived.by(() => {
-    if (!agent) return null;
-    const ref = parseJson(agent.variables)?.canvasRef;
-    const byRef = ref ? canvases.find((c) => `${c.namespace ?? 'a3t'}/${c.name}` === ref || c.name === String(ref).split('/').pop()) : null;
-    return byRef ?? canvases.find((c) => c.config?.agentRef === `a3t/${agent.id}`) ?? null;
-  });
-
-  async function loadCanvases() {
-    const res = await canvasApi.list();
-    canvases = (Array.isArray(res.data) ? res.data : (res.data?.resources ?? [])).map((r: any) => ({ name: r.name, namespace: r.namespace, config: r.config ?? {} }));
-  }
-
-  function agentTargetFlow(): string {
-    return bindings.target || parseJson(agent?.variables)?.target || 'a3t/tmpl_a3t_agent';
-  }
-
-  function openAgentCanvas(id: string) {
+  function openAgentDeploy(id: string) {
     selectAgent(id);
     goTab('versions');
-    pickedPreset = ''; canvasMsg = '';
-    loadCanvases();
   }
 
-  // Edit = clone the chosen preset into a canvas bound to this agent (agentRef),
-  // and write canvasRef back on the agent (two-way). Stays in the Canvas tab.
-  async function cloneCanvasForAgent(presetName: string) {
-    if (!agent) return;
-    const preset = canvases.find((c) => c.name === presetName);
-    if (!preset) return;
-    canvasBusy = 'cloning'; canvasMsg = '';
-    const cname = `${agent.name}-canvas`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const cfg = {
-      // `canvases` is $state: clone the plain value, not the proxy (DataCloneError).
-      ...structuredClone($state.snapshot(preset.config)),
-      flowRef: agentTargetFlow(),
-      agentRef: `a3t/${agent.id}`,
-      description: `${agent.name} — from ${preset.name.replace('preset-', '')}`,
-    };
-    // The agent's own canvas lives in the agent's project (where its owner may
-    // write), not in the template's.
-    const ns = agent.namespace || 'a3t';
-    const exists = canvases.some((c) => c.name === cname && (c.namespace ?? 'a3t') === ns);
-    const res = exists ? await canvasApi.update(ns, cname, cfg) : await canvasApi.create(ns, cname, cfg);
-    if (!res.ok) { canvasBusy = ''; canvasMsg = res.error || 'clone failed'; return; }
-    await setAgentCanvasRef(`${ns}/${cname}`);
-    await loadCanvases();
-    canvasBusy = '';
-  }
-
-  async function setAgentCanvasRef(ref: string) {
-    if (!agent) return;
-    const rb = parseJson(agent.resource_bindings) || {};
-    const vars = parseJson(agent.variables) || {};
-    if (ref) vars.canvasRef = ref; else delete vars.canvasRef;
-    await execFlow('flow_a3t_agents-update', 'a3t', {
-      id: agent.id, org_id: 'org-default', user_id: $currentUser?.id ?? '', timestamp: new Date().toISOString(),
-      data: {
-        name: agent.name, template_id: agent.template_id, template_version: agent.template_version,
-        mode: agent.mode, namespace: agent.namespace, status: agent.status,
-        resource_bindings: JSON.stringify(rb), variables: JSON.stringify(vars),
-      },
-    });
-    await loadAgents();
-  }
-
-  /// Deploy in one click: with its own canvas, made from the chosen profile the
-  /// first time. Placement and scaling are refined in the Canvas designer.
+  /// Bumped when its deployment changes: every tab reloads what it reads.
   let deployRev = $state(0);
   /// What every tab reads about it, loaded once per agent (and after a deploy change).
   const live = $derived(agent && !creatingNew ? liveFor(agent, templates, deployRev) : null);
-  async function deployAgent() {
-    canvasMsg = '';
-    if (!boundCanvas) {
-      if (!pickedPreset) { canvasMsg = 'Choose how it should run.'; return; }
-      await cloneCanvasForAgent(pickedPreset);
-      if (!boundCanvas) { canvasMsg ||= 'Its canvas was not made.'; return; }
-    }
-    canvasBusy = 'deploying';
-    const res = await canvasApi.deployResource(boundCanvas.namespace ?? 'a3t', boundCanvas.name);
-    canvasBusy = '';
-    if (res.ok && res.data?.deployed) deployRev++;
-    else canvasMsg = res.data?.error || res.error || 'It was not deployed.';
-  }
 
   onMount(async () => {
     loadAgents();
     loadRegistry();
-    loadCanvases();
     const panel = getActivePanel();
     // New opens its form at once; the templates fill its picker when they arrive.
     if (panel?.props?.createFromTemplate || panel?.props?.create) newAgentPanel();
@@ -735,7 +711,7 @@
         icon={agent.name.slice(0, 2).toUpperCase() || 'NEW'}
         color="#2980b9"
         name={agent.name || 'New Agent'}
-        meta={creatingNew ? 'new agent' : `${agent.created_by && agent.created_by === $currentUser?.id ? 'yours' : agent.created_by ? `owner ${agent.created_by}` : 'unowned'} · ${agent.status}`}
+        meta={creatingNew ? 'new agent' : `${agent.created_by && agent.created_by === $currentUser?.id ? 'yours' : agent.created_by ? `owner ${personName(agent.created_by)}` : 'unowned'} · ${agent.status}`}
         nodes={treeNodes}
         steps={agentSteps}
         wizard={creatingNew}
@@ -764,6 +740,15 @@
                 </select>
               </label>
               <p class="pf-hint">To start from an agent you already have, open it and clone or fork it.</p>
+              {:else if propNode === 'instructions'}
+              <label class="cf-field full"><span>Instructions</span>
+                <textarea class="cf-prompt" rows="12" bind:value={newAgent.system_prompt} oninput={() => (promptEdited = true)} placeholder="You are … You answer …"></textarea>
+              </label>
+              <p class="pf-hint">Say what it is for, whom it answers, and what it must not do. It follows these on every call; you can change them later in Build › Model & tools.
+                {#if promptEdited}<button class="link" type="button" onclick={() => { promptEdited = false; }}>Start again from the template</button>{/if}</p>
+              <label class="cf-field"><span>Temperature</span>
+                <input type="number" min="0" max="1" step="0.1" bind:value={newAgent.temperature} />
+                <small class="cf-name">0 = the same answer each time · 1 = varied. 0.2 suits support and operations.</small></label>
               {:else if propNode === 'behaviour'}
               <label class="cf-field"><span>Model</span>
                 <ResourceSelect value={newAgent.llm} options={llmResources} placeholder="— choose a model —" onchange={(v) => newAgent.llm = v} />
@@ -781,23 +766,30 @@
               <label class="cf-check cf-mem"><input type="checkbox" checked={newAgent.mode === 'persistent'} onchange={(e) => (newAgent.mode = (e.currentTarget as HTMLInputElement).checked ? 'persistent' : 'session')} />
                 <span><b>Remembers across conversations</b><small>Off: it starts fresh each conversation.</small></span></label>
               {:else if propNode === 'serving'}
-              <label class="cf-field"><span>Endpoint</span>
+              <div class="cf-call">
+                <b>How apps talk to it</b>
+                <span class="mono">POST {apiBase()}/chat</span>
+                <span>with <span class="mono">{`{"session_id": "${agentName(newAgent.namespace, newAgent.name) || '<its id>'}:<conversation>", "message": "…"}`}</span> and one of its keys. The answer streams back. Its Overview has the code; its Keys tab makes keys.</span>
+              </div>
+              <label class="cf-field"><span>Event webhook</span>
                 <ResourceSelect value={newAgent.ep_path} options={triggerOptions} placeholder="A new one, made for it" allowNew={false} onchange={(v) => newAgent.ep_path = v} />
               </label>
-              <p class="pf-hint">Callers send messages here. Leave it as is and it gets its own: <span class="mono">POST /webhook/agent/&lt;its id&gt;/chat</span>.</p>
+              <p class="pf-hint">For events from other systems: a POST to <span class="mono">/webhook/agent/&lt;its id&gt;/chat</span> (or the one picked) starts a run and returns its run id, not the answer. For answers, apps use <span class="mono">POST /chat</span> above.</p>
               <label class="cf-field"><span>Served by</span>
                 <ResourceSelect value={newAgent.target} options={flowOptions} placeholder="— choose a flow —" onchange={(v) => newAgent.target = v} />
               </label>
               <p class="pf-hint">The flow that runs each conversation — filled in from the template. Change it only if you know why.</p>
               {:else}
               <dl class="cf-review">
-                <dt>Template</dt><dd>{templateChoices.find((t) => t.id === newAgent.template_id)?.name ?? '—'} v{newAgent.template_version}</dd>
+                <dt>Template</dt><dd>{templateChoices.find((t) => t.id === newAgent.template_id)?.name ?? '—'} (its current version)</dd>
                 <dt>Name</dt><dd class="mono">{agentName(newAgent.namespace, newAgent.name) || '—'}</dd>
                 <dt>Project</dt><dd class="mono">{newAgent.namespace}</dd>
-                <dt>Model</dt><dd class="mono">{newAgent.llm || '—'}</dd>
+                <dt>Instructions</dt><dd class="cf-clip">{newAgent.system_prompt.trim().split('\n')[0] || '—'}</dd>
+                <dt>Model</dt><dd class="mono">{llmResources.find((o) => o.value === newAgent.llm)?.label ?? (newAgent.llm || '—')}, temperature {newAgent.temperature}</dd>
                 <dt>Tools</dt><dd>{newAgent.mcp_servers.length ? newAgent.mcp_servers.map((m) => m.split('/').pop()).join(', ') : 'none'}</dd>
                 <dt>Memory</dt><dd>{newAgent.mode === 'persistent' ? 'remembers across conversations' : 'starts fresh each conversation'}</dd>
-                <dt>Endpoint</dt><dd class="mono">{newAgent.ep_path || 'a new one, made for it'}</dd>
+                <dt>Called on</dt><dd class="mono">POST /chat · session {agentName(newAgent.namespace, newAgent.name) || '—'}:&lt;conversation&gt;</dd>
+                <dt>Event webhook</dt><dd class="mono">{newAgent.ep_path || `/webhook/agent/${agentName(newAgent.namespace, newAgent.name) || '<its id>'}/chat`}</dd>
               </dl>
               <p class="pf-hint">It is created as a draft: it answers on its endpoint through the shared runtime. Deploy it from its Deploy tab.</p>
               {/if}
@@ -853,28 +845,7 @@
               <AgentMetrics id={agent.id} />
             {:else if propNode === 'versions'}
               <AgentReleases {agent} {templates} {allAgents} live={live!} canEdit={writable} bind:branchForm
-                onopen={selectAgent} onmade={async (id) => { await loadAgents(); selectAgent(id); }} onchanged={() => deployRev++}>
-                {#snippet notDeployed()}
-                  {#if boundCanvas}
-                    <div class="dep-row">
-                      <button class="btn2 primary" disabled={!!canvasBusy} onclick={deployAgent}>{canvasBusy === 'deploying' ? 'Deploying…' : 'Deploy'}</button>
-                      <span class="dim">with <span class="mono">{boundCanvas.name}</span></span>
-                      <button class="link" onclick={() => navigateTo('canvas', 'Canvas', { editCanvas: boundCanvas.name })}>Change how it runs →</button>
-                    </div>
-                  {:else if presets.length}
-                    <div class="dep-row">
-                      <select class="dep-pick" bind:value={pickedPreset} aria-label="How it should run">
-                        <option value="">— how should it run? —</option>
-                        {#each presets as pr (pr.name)}<option value={pr.name}>{pr.name.replace('preset-', '')}{pr.config.description ? ` — ${pr.config.description}` : ''}</option>{/each}
-                      </select>
-                      <button class="btn2 primary" disabled={!pickedPreset || !!canvasBusy} onclick={deployAgent}>{canvasBusy === 'cloning' ? 'Preparing…' : canvasBusy === 'deploying' ? 'Deploying…' : 'Deploy'}</button>
-                    </div>
-                  {:else}
-                    <p class="dim">No deployment profiles yet — an admin adds them on the Canvas page.</p>
-                  {/if}
-                  {#if canvasMsg}<p class="err">{canvasMsg}</p>{/if}
-                {/snippet}
-              </AgentReleases>
+                onopen={selectAgent} onmade={async (id) => { await loadAgents(); selectAgent(id); }} onchanged={() => deployRev++} ongo={goTab} />
             {:else if propNode === 'settings'}
               <AgentSettings {agent} {templates} {allAgents} live={live!} canEdit={writable} bind:bindings dirty={bindDirty} saving={savingBind} saveError={saveErr}
                 onsave={saveBindings} ondiscard={discardBindings} ongo={goTab} onopen={selectAgent}
@@ -936,9 +907,9 @@
           tags={[a.mode, a.status]}
           meta="v{a.template_version}"
           project={a.project}
-          actionLabel="Deploy to Canvas"
+          actionLabel="Deploy"
           onclick={() => selectAgent(a.id)}
-          onaction={() => openAgentCanvas(a.id)}
+          onaction={() => openAgentDeploy(a.id)}
           ondelete={() => deleteTarget = { id: a.id, name: a.name }}
         />
       {/each}
@@ -988,8 +959,10 @@
   .cf-review { display: grid; grid-template-columns: 110px 1fr; gap: 9px 14px; margin: 0; font-size: 13px; }
   .cf-review dt { color: var(--text-3); }
   .cf-review dd { margin: 0; color: var(--text-1); }
-  .dep-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; font-size: 13px; color: var(--text-2); }
-  .dep-pick { flex: 1 1 260px; width: auto; }
+  .cf-call { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-surface); font-size: 13px; color: var(--text-2); }
+  .cf-call b { color: var(--text-1); font-weight: 600; }
+  .cf-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cf-prompt { width: 100%; font: 13px/1.5 var(--font-sans); resize: vertical; }
   .mono { font-family: var(--font-mono); }
 
   /* Panel forms */

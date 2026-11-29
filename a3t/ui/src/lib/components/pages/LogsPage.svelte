@@ -14,6 +14,7 @@
   import { audit, getEdition } from '$lib/services/api';
   import { getActivePanel, navigateTo, navigateToDetail } from '$lib/stores/panels.svelte.ts';
   import { getProject } from '$lib/stores/context.svelte.ts';
+  import { personName, personFull, delegationChain } from '$lib/stores/people.svelte.ts';
   import { contextRev_ } from '$lib/stores/apps.svelte.ts';
   import { inBackground } from '$lib/core/status/activity';
   import { onDestroy } from 'svelte';
@@ -27,6 +28,8 @@
     /** AUD-2 / ID-2: who and what decided, exactly. */
     id?: string; pod?: string; org?: string | null; roles?: string[]; agent?: string | null; agent_version?: string | null;
     agent_owner?: string | null; session?: string | null; flow?: string | null; policy_version?: string | null;
+    /** The agents between the person and the acting agent, outermost first. */
+    via?: string[];
   }
   const VIEWS: Record<string, { label: string; hint: string }> = {
     all: { label: 'All decisions', hint: 'every allow, deny and approval asked' },
@@ -89,7 +92,7 @@
   let dec = $state('');
   const filtered = $derived(recs.filter((r) =>
     (!dec || r.decision === dec) && (!who || r.principal_id === who || r.on_behalf_of === who || r.impersonated_by === who) &&
-    (meaning || !q.trim() || `${r.principal_id} ${r.on_behalf_of ?? ''} ${r.impersonated_by ?? ''} ${r.action} ${r.resource_type} ${r.resource_id} ${r.reason ?? ''} ${(r.policy_ids ?? []).join(' ')} ${r.project ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()))));
+    (meaning || !q.trim() || `${r.principal_id} ${r.on_behalf_of ?? ''} ${delegationChain(r).join(' ')} ${r.impersonated_by ?? ''} ${r.action} ${r.resource_type} ${r.resource_id} ${r.reason ?? ''} ${(r.policy_ids ?? []).join(' ')} ${r.project ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()))));
   let open = $state<Rec | null>(null);
 
   // ── Overview ──
@@ -101,7 +104,9 @@
   };
   const denials = $derived(recs.filter((r) => r.decision === 'deny'));
   const topDenied = $derived(top((r) => `${r.action} · ${r.resource_id}`, denials));
-  const topWho = $derived(top((r) => r.on_behalf_of ? `${r.principal_id} for ${r.on_behalf_of}` : r.principal_id, recs));
+  // Keyed by ids (a filter picks by id), shown by name.
+  const topWho = $derived(top((r) => `${r.principal_id}\u0000${r.on_behalf_of ?? ''}`, recs));
+  const whoLabel = (k: string) => { const [p, o] = k.split('\u0000'); return o ? `${personName(p)} for ${personName(o)}` : personName(p); };
   const span = $derived(recs.length ? `${new Date(recs[recs.length - 1].ts_ms).toLocaleString()} – ${new Date(recs[0].ts_ms).toLocaleTimeString()}` : '');
 
   // Follow live.
@@ -153,7 +158,7 @@
             </div>
             <div class="card">
               <div class="card-head"><h3>3 · Who</h3><span>the principals behind the most decisions</span></div>
-              {#if topWho.length}<ul class="rows wide">{#each topWho as [k, n] (k)}<li><span class="lbl mono">{k}</span><span class="val">{n}</span><button class="btn2" onclick={() => { who = k.split(' for ')[0]; dec = ''; tab = 'list'; }}>See</button></li>{/each}</ul>
+              {#if topWho.length}<ul class="rows wide">{#each topWho as [k, n] (k)}<li><span class="lbl" title={k.replace('\u0000', ' for ')}>{whoLabel(k)}</span><span class="val">{n}</span><button class="btn2" onclick={() => { who = k.split('\u0000')[0]; dec = ''; tab = 'list'; }}>See</button></li>{/each}</ul>
               {:else}<p class="empty">No decisions.</p>{/if}
             </div>
 
@@ -164,7 +169,7 @@
                 <input class="fin grow" type="search" bind:value={q} placeholder={meaning ? 'Describe what you are looking for' : 'Who, action, resource, policy, reason'} onkeydown={(e) => { if (e.key === 'Enter' && meaning) void load(); }} />
                 <label class="dim"><input type="checkbox" bind:checked={meaning} onchange={() => void load()} /> by meaning</label>
                 <select class="fin" bind:value={dec}><option value="">any decision</option><option value="allow">allowed</option><option value="deny">denied</option><option value="ask">asked</option></select>
-                {#if who}<button class="btn2 quiet" onclick={() => (who = '')}>{who} ✕</button>{/if}
+                {#if who}<button class="btn2 quiet" onclick={() => (who = '')}>{personName(who)} ✕</button>{/if}
               </div>
             </div>
             <ul class="tl">
@@ -172,19 +177,21 @@
                 <li class="ev" class:err={r.decision === 'deny'}>
                   <span class="ic">{mark(r.decision)}</span>
                   <button class="evb" onclick={() => (open = open === r ? null : r)}>
-                    <div class="t">{r.principal_id}{r.on_behalf_of ? ` for ${r.on_behalf_of}` : ''}{#if r.impersonated_by}<span class="imp" title="A SuperAdmin acting as this user"> · acted by {r.impersonated_by}</span>{/if} · <span class="mono">{r.action}</span> {r.resource_type} <span class="mono">{r.resource_id}</span></div>
+                    <div class="t">{delegationChain(r).join(' → ')}{#if r.impersonated_by}<span class="imp" title="A SuperAdmin acting as this user"> · acted by {personName(r.impersonated_by)}</span>{/if} · <span class="mono">{r.action}</span> {r.resource_type} <span class="mono">{r.resource_id}</span></div>
                     {#if r.reason}<div class="m">{r.reason}</div>{/if}
                     {#if open === r}
                       <dl class="kv kvd">
                         <dt>Decision</dt><dd>{r.decision}</dd>
-                        <dt>Principal</dt><dd class="mono">{r.principal_kind} · {r.principal_id}</dd>
-                        {#if r.on_behalf_of}<dt>For</dt><dd class="mono">{r.on_behalf_of}</dd>{/if}
+                        <dt>Principal</dt><dd class="mono" title={r.principal_id}>{r.principal_kind} · {r.principal_kind === 'human' ? personFull(r.principal_id) : r.principal_id}</dd>
+                        {#if r.on_behalf_of}<dt>For</dt><dd title={r.on_behalf_of}>{personFull(r.on_behalf_of)}</dd>{/if}
+                        {#if r.principal_kind === 'agent'}<dt>Chain</dt><dd>{delegationChain(r).join(' → ')}</dd>{/if}
+                        {#if r.impersonated_by}<dt>Acted by</dt><dd title={r.impersonated_by}>{personFull(r.impersonated_by)} (SuperAdmin acting as them)</dd>{/if}
                         <dt>Action</dt><dd class="mono">{r.action}</dd>
                         <dt>Resource</dt><dd class="mono">{r.resource_type} · {r.resource_id}</dd>
                         <dt>Project</dt><dd class="mono">{r.project ?? 'platform-wide'}</dd>
                         {#if r.org}<dt>Org</dt><dd class="mono">{r.org}</dd>{/if}
                         {#if r.roles?.length}<dt>Roles</dt><dd class="mono">{r.roles.join(', ')}</dd>{/if}
-                        {#if r.agent}<dt>Agent</dt><dd class="mono">{r.agent}{r.agent_version ? ` · version ${r.agent_version}` : ''}{r.agent_owner ? ` · owner ${r.agent_owner}` : ''}</dd>{/if}
+                        {#if r.agent}<dt>Agent</dt><dd class="mono">{r.agent}{r.agent_version ? ` · version ${r.agent_version}` : ''}{r.agent_owner ? ` · owner ${personName(r.agent_owner)}` : ''}</dd>{/if}
                         {#if r.flow}<dt>Flow</dt><dd class="mono">{r.flow}</dd>{/if}
                         {#if r.session}<dt>Session</dt><dd class="mono">{r.session}</dd>{/if}
                         <dt>Policies</dt><dd class="mono">{(r.policy_ids ?? []).join(', ') || '—'}{r.policy_version ? ` · set ${r.policy_version}` : ''}</dd>

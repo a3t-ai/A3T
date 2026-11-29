@@ -2,12 +2,12 @@ document:
   dsl: '1.0.3'
   namespace: system
   name: tmpl_system_agent_engine
-  version: '2.2.1'
+  version: '2.2.2'
   title: Agent engine
   metadata:
     description: >
       The core agent. Every A3T agent runs through it: an A3T agent flow declares
-      metadata.a3t.extends: system/tmpl_system_agent_engine@2.2.0 and runs this flow with its own
+      metadata.a3t.extends: system/tmpl_system_agent_engine@2.2.2 and runs this flow with its own
       config. Each turn it (1) recalls reference knowledge from SEMANTIC memory
       (FlowR docs, namespace system-knowledge), (2) recalls the tools that fit the
       request from its tool catalogue in PROCEDURAL memory (namespace system-tools),
@@ -17,13 +17,15 @@ document:
       reported to system/flow_system_error_handler (one a3t_errors row) and the turn goes on
       without it. A failed turn fails the run, and the base's error handler answers
       it. See AGENT_ENGINE.md next to this file.
+      An agent with an output schema (config.output_schema) answers with checked
+      JSON or fails the call (422) after the turn is logged.
       Input: { message, session_id, ui_context?, config? }. Output: { content,
       session_id, tool_calls_made, iterations, procedural_hit, stopped_reason,
-      knowledge, tool_hints, degraded }.
+      knowledge, tool_hints, degraded, usage, output, output_check }.
 
 metadata:
   a3t:
-    extends: system/flow_system_base@1.0.0
+    extends: system/flow_system_base@1.0.1
     # Children inherit the hooks below and the base's error handler. Turn logging
     # is part of this flow's steps, which a child can't remove; memory stays each
     # agent's own setting (config.memory_resource: null turns it off).
@@ -72,7 +74,11 @@ do:
 
   # ═══ 2. Reference knowledge (SEMANTIC) ══════════════════════════════════════
   - recall_knowledge:
-      if: '${ $context._cfg.knowledge.enabled == true and $context._k_res != null and ($context._ask | length) > 0 }'
+      # Only when there is a namespace to read: an A3T agent reads its own semantic
+      # spaces only, not the platform docs (it is not the A3T assistant).
+      if: >-
+        ${ $context._cfg.knowledge.enabled == true and $context._k_res != null and ($context._ask | length) > 0
+           and (([$context._cfg.knowledge.namespace] + (($context._cfg.knowledge.attached // []) | map(tostring))) | map(select(. != null and . != "")) | length) > 0 }
       try:
         do:
           # The shared knowledge, then each semantic space attached to the agent
@@ -80,7 +86,7 @@ do:
           - knowledge_query:
               for:
                 each: _kns
-                in: '${ [$context._cfg.knowledge.namespace] + (($context._cfg.knowledge.attached // []) | map(tostring)) | map(select(. != "")) | unique }'
+                in: '${ [$context._cfg.knowledge.namespace] + (($context._cfg.knowledge.attached // []) | map(tostring)) | map(select(. != null and . != "")) | unique }'
                 do:
                   - knowledge_one:
                       call: adb
@@ -101,7 +107,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: system/tmpl_system_agent_engine
-                      version: 2.2.1
+                      version: 2.2.2
                       run_id: '${ $context._run }'
                       principal: '${ $context._who }'
                       step: recall_knowledge
@@ -110,7 +116,8 @@ do:
 
   # ═══ 3. Tools that fit the request (PROCEDURAL tool catalogue) ══════════════
   - recall_tools:
-      if: '${ $context._cfg.tool_catalogue.enabled == true and $context._t_res != null and ($context._ask | length) > 0 }'
+      # Only for an agent with tool servers; it hears only of their tools (below).
+      if: '${ $context._cfg.tool_catalogue.enabled == true and $context._t_res != null and ($context._ask | length) > 0 and (($context._cfg.mcp_servers // []) | length) > 0 }'
       try:
         do:
           - tools_query:
@@ -121,7 +128,15 @@ do:
                   m: '${ $context._ask }'
                 _resource: '${ $context._t_res }'
               export:
-                as: '${ $context + {_tools: ((.data.records // .data.data.records // .records // []) | map(.data) | map(select(.kind == "tool")))} }'
+                # Only tools of its own servers (and of its allow-list, if it has
+                # one): a hint about a tool it can't call made it call tools that
+                # don't exist (UAT Q2).
+                as: >-
+                  ${ ($context._cfg.mcp_servers // []) as $srv
+                     | (if ($context._cfg.enabled_tools | type) == "array" then $context._cfg.enabled_tools else null end) as $en
+                     | $context + {_tools: ((.data.records // .data.data.records // .records // []) | map(.data)
+                         | map(select(.kind == "tool" and ((.server // "") as $s | any($srv[]; . == $s))
+                                      and ($en == null or ((.name // "") as $n | any($en[]; . == $n)))))) } }
         catch:
           do:
             - tools_failed:
@@ -132,7 +147,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: system/tmpl_system_agent_engine
-                      version: 2.2.1
+                      version: 2.2.2
                       run_id: '${ $context._run }'
                       principal: '${ $context._who }'
                       step: recall_tools
@@ -201,6 +216,10 @@ do:
                     tool_hints: '${ $context._tools | map(.name // .key // "") | join(",") }'
                     degraded: '${ $context._soft | map(.step) | join(",") }'
                     duration_ms: '${ ((now - $context._started) * 1000 | floor) | tostring }'
+                    tokens_in: '${ (($context._turn.usage // {}).prompt_tokens // 0) | tostring }'
+                    tokens_out: '${ (($context._turn.usage // {}).completion_tokens // 0) | tostring }'
+                    cost_usd: '${ (($context._turn.usage // {}).cost_usd // "") | tostring }'
+                    output_check: '${ $context._turn.output_check // "" }'
                 _resource: a3t/db_a3t_platform
         catch:
           do:
@@ -212,12 +231,23 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: system/tmpl_system_agent_engine
-                      version: 2.2.1
+                      version: 2.2.2
                       run_id: '${ $context._run }'
                       principal: '${ $context._who }'
                       step: log_turn
                 export:
                   as: '${ $context + {_soft: ($context._soft + [{step: "log_turn", class: .class, ref: .ref}])} }'
+
+  # An answer that never matched the agent's output schema fails the call, after
+  # the turn is logged (Metrics counts it): the caller gets the reason, not prose.
+  - output_failed:
+      if: '${ ($context._turn.stopped_reason // "") == "output_schema_failed" }'
+      raise:
+        error:
+          type: https://a3t.io/errors/output-schema
+          status: 422
+          title: Answer did not match the output schema
+          detail: '${ ($context._turn.output_errors // []) | join("; ") | if . == "" then "no JSON in the answer" else . end }'
 
   # ═══ 7. The answer ═════════════════════════════════════════════════════════
   - emit:
@@ -231,3 +261,6 @@ do:
         knowledge: '${ $context._knowledge | map(.key // .title) }'
         tool_hints: '${ $context._tools | map(.name // .key) }'
         degraded: '${ $context._soft }'
+        usage: '${ $context._turn.usage // null }'
+        output: '${ $context._turn.output // null }'
+        output_check: '${ $context._turn.output_check // null }'
