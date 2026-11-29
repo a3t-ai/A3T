@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.5.5'
+  version: '1.5.6'
   title: Agent control
   metadata:
     description: >
@@ -75,9 +75,19 @@ do:
   # { action: create, from: {kind: template|agent, id, version?}, mode?: template | inherit|clone|fork,
   #   name, project?, values?: {system_prompt, llm_resource, mcp_servers, enabled_tools, ...},
   #   agent_mode?: persistent|ephemeral|reactive }  — the id is the name, agent_<project>_<name>
+  # A template is named by its id (or name) as list_agent_templates gives it,
+  # "tmpl_a3t_agent"; "a3t/tmpl_a3t_agent" and "tmpl_a3t_agent@4.7.2" mean the
+  # same template. With no version it is the template's current one: for a
+  # built-in template, the version of its flow, not the copy in its row.
   - create:
       set:
-        _from: '${ $context._in.from // {} }'
+        _from: >-
+          ${ ($context._in.from // {}) as $f
+          | if ($f.kind // "") != "template" then $f
+            else (($f.id // "") | tostring | sub("^[A-Za-z0-9_.-]+/"; "")) as $r
+            | ([$r | capture("^(?<id>[^@:]+)[@:](?<v>.+)$")] | .[0]) as $p
+            | $f + {id: (($p // {}).id // $r)}
+              + (if $p != null and (($f.version // "") | tostring) == "" then {version: $p.v} else {} end) end }
         _rel: '${ $context._in.mode // (if (($context._in.from // {}).kind // "") == "template" then "template" else "inherit" end) }'
       export:
         as: '${ $context + . }'
@@ -95,11 +105,23 @@ do:
       with:
         operation: query
         table: template_registry
-        filter: '${ "id = ''" + $context._from.id + "''" }'
-        limit: 1
+        filter: '${ "id = ''" + $context._from.id + "'' OR name = ''" + $context._from.id + "''" }'
+        limit: 50
         _resource: a3t/db_a3t_platform
       export:
-        as: '${ $context + {_src: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
+        as: >-
+          ${ $context + {_src: ((if type == "array" then . else (.rows // .data // []) end)
+             | ((map(select(.id == $context._from.id)) + map(select(.name == $context._from.id))) | .[0] // null))} }
+  # A built-in template's row points at its flow (spec_yaml "<namespace>/<tmpl_name>"):
+  # its current version is the flow's, which moves on while the row's copy stays.
+  - create_template_live:
+      if: '${ $context._from.kind == "template" and $context._src != null and ((($context._src.spec_yaml // "") | tostring) | test("^[A-Za-z0-9_.-]+/tmpl_[A-Za-z0-9_.-]+$")) }'
+      call: registry
+      with:
+        operation: template_specs
+        refs: '${ [ $context._src.spec_yaml ] }'
+      export:
+        as: '${ $context + {_src: ($context._src + {_flow: $context._src.spec_yaml} + ((.specs // {})[$context._src.spec_yaml] // {} | if .version then {version: .version} else {} end))} }'
   - create_source_agent:
       if: '${ $context._from.kind == "agent" }'
       call: lancedb
@@ -118,7 +140,7 @@ do:
           type: https://a3t.io/errors/input
           status: 404
           title: Source not found
-          detail: '${ "No " + $context._from.kind + " " + $context._from.id + " in this org." }'
+          detail: '${ "No " + $context._from.kind + " " + $context._from.id + " in this org." + (if $context._from.kind == "template" then " Name a template by its id as list_agent_templates gives it, e.g. tmpl_a3t_agent." else "" end) }'
   # Where it goes: a project the caller may write to, in any org (SuperAdmin:
   # every project). The agent belongs to that project's org (its memory space is
   # on that org's ADB); a personal project keeps the org it was given.
@@ -209,7 +231,8 @@ do:
       set:
         _row: >-
           ${ ($context._src) as $s
-          | (if $context._from.kind == "agent" then (($s.variables // "{}") | try fromjson catch {} | del(.memory_namespace)) else {} end) as $base
+          | (if $context._from.kind == "agent" then (($s.variables // "{}") | try fromjson catch {} | del(.memory_namespace))
+             elif $s._flow != null then {target: $s._flow} else {} end) as $base
           | {
               id: $context._id,
               org_id: $context._org,

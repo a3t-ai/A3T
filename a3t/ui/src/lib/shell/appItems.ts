@@ -5,7 +5,7 @@
 // a second copy would drift — which is the failure mode that already produced two
 // disagreeing resource-category counts.
 
-import { mcpCall, fetchChatSessions, opsApi, canvasApi } from '$lib/services/api';
+import { mcpCall, fetchAiChatSessions, opsApi, canvasApi } from '$lib/services/api';
 import { RESOURCE_CATEGORIES, categorize } from '$lib/core/resources/categories';
 import { displayName } from '$lib/core/naming';
 import { readableError } from '$lib/core/errors';
@@ -181,7 +181,7 @@ export async function loadAppItems(source: string): Promise<AppItem[]> {
 
 async function loadAll(source: string): Promise<AppItem[]> {
   if (source === 'sessions') {
-    const remote = await fetchChatSessions();
+    const remote = await fetchAiChatSessions();
     return remote.map((s) => ({
       id: splitServerId(s.session_id).id,
       label: s.title || 'Conversation',

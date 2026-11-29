@@ -1146,7 +1146,8 @@ pub async fn gate_ce_tool(storage: &Arc<dyn StorageBackend>, principal: &Princip
             let ns = ns_or("a3t");
             Some((effective_namespace(ItemKind::Flow, &ns, arg(args, "name"), "", ""), NsAccess::Write))
         }
-        "create_agent" => Some((ns_or("default"), NsAccess::Write)),
+        // The agent goes in `project`; a call that names none is refused by the tool.
+        "create_agent" if !arg(args, "project").is_empty() => Some((arg(args, "project").to_string(), NsAccess::Write)),
         "get_agent" | "delete_agent" | "send_message" => {
             let id = arg(args, "agent_id");
             let row = crate::handlers::call_lancedb::query_platform_table(

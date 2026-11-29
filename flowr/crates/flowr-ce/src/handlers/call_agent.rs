@@ -215,11 +215,10 @@ async fn resolve_agent_record(
     if agent_id == session_id {
         return None; // no agent prefix — a plain chat session
     }
-    // Agents live in the platform LanceDB table, NOT the state store. The
-    // `agent:config:<id>` key only exists for agents created through
-    // `mcp_create_agent`; everything the console writes goes to `agent_configs`.
-    // Reading state first therefore found nothing for every real agent, which
-    // made this resolver — and with it the whole owner check — silently inert.
+    // Agents live in the platform LanceDB table, NOT the state store: the console
+    // and `create_agent` both write `agent_configs`. Reading state first found
+    // nothing for every real agent, which made this resolver — and with it the
+    // whole owner check — silently inert.
     let q = crate::handlers::call_lancedb::sql_quote(agent_id);
     let rows = crate::handlers::call_lancedb::query_platform_table(
         storage.as_ref(), "agent_configs", Some(format!("id = {q}")), 1,
@@ -1102,6 +1101,7 @@ impl TaskHandler for AgentHandler {
                             const DETAIL_WIDGETS: &[(&str, &str)] = &[
                                 ("get_flow", "flow"),
                                 ("get_agent", "agent"),
+                                ("create_agent", "agent"),
                                 ("get_agent_template", "template"),
                                 ("get_resource", "resource"),
                                 ("get_trigger", "trigger"),
@@ -1191,15 +1191,22 @@ impl TaskHandler for AgentHandler {
                                     .map(|v| serde_json::to_string_pretty(v)
                                         .unwrap_or_else(|_| v.to_string()))
                                     .unwrap_or_else(|| tool_text.clone());
-                                Some((*kind, json!({
-                                    "namespace": tool_input.get("namespace")
-                                        .and_then(|v| v.as_str()).unwrap_or("default"),
-                                    "name": tool_input.get("name")
-                                        .and_then(|v| v.as_str())
+                                // An agent is named by its record (its project and
+                                // id), not by the call: get_agent takes `agent_id`
+                                // and create_agent a short name, so the arguments
+                                // left the card reading "default/".
+                                let (ns, name) = if *kind == "agent" {
+                                    let f = |k: &str| tool_value.as_ref().and_then(|v| v.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    (f("namespace"), f("id"))
+                                } else {
+                                    (tool_input.get("namespace").and_then(|v| v.as_str()).unwrap_or("default").to_string(),
+                                     tool_input.get("name").and_then(|v| v.as_str())
                                         .or_else(|| tool_input.get("id").and_then(|v| v.as_str()))
-                                        .unwrap_or(""),
-                                    "raw": raw,
-                                })))
+                                        .unwrap_or("").to_string())
+                                };
+                                if name.is_empty() { None } else {
+                                    Some((*kind, json!({ "namespace": ns, "name": name, "raw": raw })))
+                                }
                             } else { None };
 
                             if let Some((kind, data)) = widget {
@@ -1318,7 +1325,8 @@ impl TaskHandler for AgentHandler {
                 content: format!(
                     "You have reached the {} step limit and can make no further tool calls. \
                      Answer now using only what you have already gathered. If the task is \
-                     incomplete, say what you found and what remains.",
+                     incomplete, say plainly that it is not done, which call failed and the \
+                     error it gave. Do not present anything that already existed as its result.",
                     config.config.max_iterations
                 ),
                 tool_call_id: None,

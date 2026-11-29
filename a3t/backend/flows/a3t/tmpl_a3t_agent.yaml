@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_agent
-  version: '4.8.0'
+  version: '4.8.1'
   title: Chat agent
   metadata:
     description: >
@@ -10,7 +10,9 @@ document:
       tab (POST /chat) runs here. It is an A3T agent on the core agent: it extends
       system/tmpl_system_agent_engine@2.2.0 and runs it with the agent's own values, read from
       the agent's record (agent_configs; the session id is <agent-id>:<session>).
-      A session with no agent is the A3T assistant, as the caller. An agent's record is the ceiling:
+      A session with no agent is the A3T assistant, as the caller. The assistant
+      (agent_a3t_assistant, or no agent) is the console's UI agent: its prompt also
+      says to do only what was asked, confirm anything more, and report a failure as one. An agent's record is the ceiling:
       a request may narrow the agent's MCP servers and tools (the Chat tab sends
       them), never widen them, and may not swap its model; a request that asks
       for more is refused (403). Every chat sends ui_context: the org, project,
@@ -64,7 +66,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: a3t/tmpl_a3t_agent
-                      version: 4.8.0
+                      version: 4.8.1
                       run_id: '${ (($workflow // {}).id // "") | tostring }'
                       principal: '${ (($context._principal // {}).user // "") | tostring }'
                       step: load_agent
@@ -167,12 +169,27 @@ do:
                elif type == "object" or type == "boolean" then . else null end }
       export:
         as: '${ $context + . }'
+  # The console's AI Chat is the A3T UI agent: agent_a3t_assistant, or a session
+  # with no agent at all. It acts for the person in the console, so it keeps to
+  # what they asked, asks before anything more, and reports a failure as one.
+  - ui_agent:
+      set:
+        _ui_rules: >-
+          ${ if $context._agent_id == null or $context._agent_id == "agent_a3t_assistant" then
+               "\n\n## Acting for the user in the console\n"
+               + "- Do what the user asked, and only that. Before you create, change or delete anything they did not ask for (a resource, a trigger, a flow, another agent), say what you would make and why, and wait for their yes. An agent needs no model or memory resource of its own: it uses the platform's unless the user names one.\n"
+               + "- To make an agent, call create_agent once: template = the template id from list_agent_templates (tmpl_a3t_agent for a chat agent), project = the user's project, name = its function in a few words (acme_support). In project shop-demo that makes agent_shop_demo_acme_support.\n"
+               + "- When a tool call fails, tell the user which call failed and the error it gave, and stop there. Do not try guessed variations of it. Never present something that already exists as the result of what failed, and never call another agent the one the user is talking to: in the console they are talking to you, the A3T assistant.\n"
+               + "- An agent's activity and status come from get_agent: its turns are the ones on its Metrics tab, and a draft agent already answers on the shared runtime; deploying it only gives it a runtime of its own."
+             else "" end }
+      export:
+        as: '${ $context + . }'
 
   - config:
       set:
         _cfg: >-
           ${ {
-              system_prompt: $context._prompt,
+              system_prompt: ($context._prompt + $context._ui_rules),
               llm_resource: ($context._own_llm // $context._in.llm_resource // "a3t/llm_a3t_claude_cli_max"),
               mcp_servers: ($context._in.mcp_servers // $context._max_mcp // ["a3t/mcp_a3t_agent_flows"]),
               # Agents answer at 0.2 unless they say otherwise (UAT J6); the assistant at 0.4.

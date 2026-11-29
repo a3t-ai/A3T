@@ -1227,14 +1227,33 @@ export type ChatSessionSummary = {
   updated_at: string;
 };
 
-/// The signed-in user's conversations, newest first. Never another user's: the
-/// server reads only the caller's own index.
+/// The signed-in user's conversations with any agent, newest first. Never
+/// another user's: the server reads only the caller's own index.
 export async function fetchChatSessions(): Promise<ChatSessionSummary[]> {
   const res = await request<{ sessions: ChatSessionSummary[] }>('/chat/sessions');
   if (!res.ok || !Array.isArray(res.data?.sessions)) return [];
-  // A designer's AI tab talks through the same /chat, but its exchanges are
-  // about one edit in one editor — not conversations to list in AI Chat.
-  return res.data!.sessions.filter((s) => !s.session_id.includes(':designer-'));
+  return res.data!.sessions;
+}
+
+/// The A3T UI agent: who AI Chat talks to.
+export const UI_AGENT = 'agent_a3t_assistant';
+
+/// Is this one of AI Chat's own conversations? AI Chat mints `session-…` ids and
+/// talks to the platform's agents only: the UI agent, a platform agent a
+/// SuperAdmin picked (`agent_a3t_…`, `agent_system_…`), or no agent at all (the
+/// assistant before it had a record). An agent's Chat tab (`try-…`), a designer's
+/// AI tab (`designer-…`) and the rules editor (`ask-…`) talk through the same
+/// /chat, but those are the agent's or the editor's, not AI Chat's.
+export function isAiChatSession(serverId: string): boolean {
+  const i = serverId.indexOf(':');
+  const agent = i < 0 ? '' : serverId.slice(0, i);
+  const id = i < 0 ? serverId : serverId.slice(i + 1);
+  return id.startsWith('session-') && (agent === '' || /^agent_(a3t|system)_[a-z0-9_]+$/.test(agent));
+}
+
+/// AI Chat's conversations, newest first.
+export async function fetchAiChatSessions(): Promise<ChatSessionSummary[]> {
+  return (await fetchChatSessions()).filter((s) => isAiChatSession(s.session_id));
 }
 
 /// One transcript as renderable turns. 404 covers both "no such session" and

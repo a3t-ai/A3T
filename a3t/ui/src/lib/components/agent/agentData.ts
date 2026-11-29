@@ -120,7 +120,8 @@ export async function decisionsFor(agent: AgentRec, limit = 500): Promise<{ list
 /// users' conversations are not readable from here (UI-4).
 export async function conversationsWith(agent: AgentRec): Promise<ChatSessionSummary[]> {
   const all = await fetchChatSessions();
-  return all.filter((s) => s.session_id.startsWith(`${agent.id}:`));
+  // A designer's AI tab is about one edit in one editor, not a conversation.
+  return all.filter((s) => s.session_id.startsWith(`${agent.id}:`) && !s.session_id.includes(':designer-'));
 }
 
 export type Placement = {
