@@ -36,6 +36,13 @@ pub(crate) fn install_sink() {
             publish(storage.as_ref(), &namespace, event, Some(principal)).await
         })
     }));
+    // An agent's turns are listed with the agent's project (Executions).
+    flowr_mcp_core::runs::set_agent_project(Arc::new(|agent| {
+        Box::pin(async move {
+            let storage = crate::GLOBAL_STORAGE.get()?.clone();
+            crate::agent_space::project_of_agent(storage.as_ref(), &agent).await
+        })
+    }));
 }
 
 /// `POST /events/:namespace` — the CloudEvents HTTP binding: a structured

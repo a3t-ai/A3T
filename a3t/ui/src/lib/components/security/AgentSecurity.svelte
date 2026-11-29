@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   /// One agent seen by security (not by its builder): who it is and who it acts
   /// for, what it can reach after the rules are applied, which rules apply to
   /// it, what it was refused, and what changed — and the security actions:
@@ -213,7 +214,7 @@
           {:else if !keys.length}<p class="empty">No keys: only signed-in people (and their agents) call it.</p>
           {:else}
             <table class="tbl"><thead><tr><th>Key</th><th>Made by</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
-              <tbody>{#each keys as k (k.id)}<tr class:gone={!!k.revoked_at}><td class="mono">{k.name} · {k.prefix}…</td><td class="mono">{k.created_by}</td><td>{day(k.created_at)}</td><td>{k.last_used_at ? day(k.last_used_at) : 'never'}</td>
+              <tbody>{#each keys as k (k.id)}<tr class:gone={!!k.revoked_at}><td class="mono">{k.name} · {k.prefix}…</td><td title={k.created_by}>{personName(k.created_by)}</td><td>{day(k.created_at)}</td><td>{k.last_used_at ? day(k.last_used_at) : 'never'}</td>
                 <td class:warn={!k.expires_at}>{k.expires_at ? day(k.expires_at) : 'never'}</td><td>{k.revoked_at ? `revoked ${day(k.revoked_at)}` : ''}</td></tr>{/each}</tbody></table>
           {/if}
         </div>

@@ -281,9 +281,10 @@ impl ExpressionEngine {
                     results.push(json_val);
                 }
                 Err(err) => {
+                    // jaq's own words ("cannot use null as string"), not its Debug form.
                     return Err(ExprError::Eval {
                         path: ".".to_string(),
-                        message: format!("{:?}", err),
+                        message: err.to_string(),
                     });
                 }
             }

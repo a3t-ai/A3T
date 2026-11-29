@@ -59,7 +59,7 @@ fn person(id: &str, roles: &[&str], s: Option<SessionFacts>) -> Principal {
 }
 
 fn agent(id: &str, for_whom: &str, roles: &[&str], s: Option<SessionFacts>) -> Principal {
-    Principal::Agent { session: s.map(Box::new), memory_branch: None, agent_id: AgentId(id.into()), on_behalf_of: Some(for_whom.into()),
+    Principal::Agent { via: vec![], project: None, session: s.map(Box::new), memory_branch: None, agent_id: AgentId(id.into()), on_behalf_of: Some(for_whom.into()),
         flow_id: None, roles: roles.iter().map(|r| r.to_string()).collect(), owner: Some(for_whom.into()) }
 }
 

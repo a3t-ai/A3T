@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.5.4'
+  version: '1.5.5'
   title: Agent control
   metadata:
     description: >
@@ -119,6 +119,29 @@ do:
           status: 404
           title: Source not found
           detail: '${ "No " + $context._from.kind + " " + $context._from.id + " in this org." }'
+  # Where it goes: a project the caller may write to, in any org (SuperAdmin:
+  # every project). The agent belongs to that project's org (its memory space is
+  # on that org's ADB); a personal project keeps the org it was given.
+  - create_target:
+      call: registry
+      with:
+        operation: project_access
+        namespace: '${ ($context._in.project // (if $context._from.kind == "agent" then $context._src.namespace else null end) // "default") | tostring }'
+      export:
+        as: '${ $context + {_target: .} }'
+  - create_target_check:
+      if: '${ $context._target.access != "write" }'
+      raise:
+        error:
+          type: https://a3t.io/errors/forbidden
+          status: 403
+          title: Can't create the agent there
+          detail: '${ "Making an agent in project " + $context._target.namespace + " needs write access there." }'
+  - create_target_org:
+      set:
+        _org: '${ $context._target.org_id // $context._org }'
+      export:
+        as: '${ $context + . }'
   - create_exists:
       call: lancedb
       with:

@@ -124,6 +124,45 @@ pub fn set_event_sink(sink: EventSink) {
     let _ = EVENT_SINK.set(sink);
 }
 
+/// The project an agent belongs to (FlowR's agent registry), for an agent's
+/// turns: they run in a template flow (`a3t/tmpl_a3t_agent`), but they are the
+/// agent's work, listed with its project.
+pub type AgentProject = std::sync::Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>> + Send + Sync,
+>;
+
+static AGENT_PROJECT: std::sync::OnceLock<AgentProject> = std::sync::OnceLock::new();
+
+pub fn set_agent_project(f: AgentProject) {
+    let _ = AGENT_PROJECT.set(f);
+}
+
+/// The agent a run is a turn of: its input's `session_id` is `<agent id>:<session>`
+/// (an A3T agent's id is `agent_<project>_<function>`).
+pub fn agent_of_run(input: &Value) -> Option<String> {
+    let session = input.get("session_id").and_then(|v| v.as_str())?;
+    let (agent, rest) = session.split_once(':')?;
+    (agent.starts_with("agent_") && !rest.is_empty()).then(|| agent.to_string())
+}
+
+/// [`summary`], naming the agent and its project when the run is an agent's turn.
+async fn summary_with_agent(r: &RunRow, projects: &mut std::collections::HashMap<String, Option<String>>) -> Value {
+    let mut v = summary(r);
+    if let Some(agent) = agent_of_run(&r.input) {
+        let project = match projects.get(&agent) {
+            Some(p) => p.clone(),
+            None => {
+                let p = match AGENT_PROJECT.get() { Some(f) => f(agent.clone()).await, None => None };
+                projects.insert(agent.clone(), p.clone());
+                p
+            }
+        };
+        v["agent"] = json!(agent);
+        v["project"] = json!(project);
+    }
+    v
+}
+
 fn engine(storage: &dyn StorageBackend) -> Result<std::sync::Arc<dyn EngineStore>, String> {
     storage.engine().ok_or_else(|| "this server runs without the run store (FLOWR_STORE=lance)".to_string())
 }
@@ -227,9 +266,10 @@ async fn list_runs(storage: &dyn StorageBackend, principal: &Principal, args: &V
         .await
         .map_err(|e| e.to_string())?;
     let mut runs = Vec::new();
+    let mut projects = std::collections::HashMap::new();
     for r in &page.items {
         if visible(principal, r).await {
-            runs.push(summary(r));
+            runs.push(summary_with_agent(r, &mut projects).await);
         }
     }
     Ok(CallToolResult::json(json!({ "runs": runs, "next": page.next })))
@@ -349,7 +389,7 @@ async fn get_run(storage: &dyn StorageBackend, principal: &Principal, args: &Val
     let entries = e.read_from(r.run_id, 0).await.map_err(|e| e.to_string())?;
     let (steps, paused) = steps_of(&entries);
     let paused = if r.phase == RunPhase::Suspended { paused } else { None };
-    let mut out = summary(&r);
+    let mut out = summary_with_agent(&r, &mut Default::default()).await;
     out["input"] = mask(&r.input);
     out["output"] = r.output.as_ref().map(mask).unwrap_or(Value::Null);
     out["breakpoints"] = r.breakpoints.clone().unwrap_or(Value::Null);
@@ -534,5 +574,13 @@ mod tests {
         assert_eq!(m["nested"][0]["password"], "****");
         assert_eq!(m["step_key"], "/a");
         assert_eq!(m["n"], 1);
+    }
+
+    #[test]
+    fn an_agents_turn_names_its_agent() {
+        assert_eq!(agent_of_run(&json!({ "session_id": "agent_acme_web_ops:session-1" })).as_deref(), Some("agent_acme_web_ops"));
+        assert_eq!(agent_of_run(&json!({ "session_id": "session-1" })), None);
+        assert_eq!(agent_of_run(&json!({ "session_id": "bot:s" })), None, "not an A3T agent id");
+        assert_eq!(agent_of_run(&json!({ "message": "hi" })), None);
     }
 }

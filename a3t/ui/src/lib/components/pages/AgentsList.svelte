@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   import { type WizardStep } from '$lib/components/shared/WizardSteps.svelte';
   import WizardNav from '$lib/components/shared/WizardNav.svelte';
   import WizardHead from '$lib/components/shared/WizardHead.svelte';
@@ -66,12 +67,14 @@
   const sharedAgents = $derived(visibleAgents.filter((a) => a.created_by !== $currentUser?.id));
   /// New agents go into the selected project (`default` under "All projects").
   const newNamespace = () => getProject() || namespaceChoices()[0] || 'default';
-  /// Projects a new agent can go in: yours (not ones only exposed to you), the
-  /// selected one first; the current value stays listed even if it is none of them.
+  /// Projects a new agent (or a copy, fork or child) can go in: every project you
+  /// may write to, in any org (a SuperAdmin: all of them), not ones only exposed
+  /// to you; the selected one first; the current value stays listed even if it is
+  /// none of them.
   function namespaceChoices(current?: string): string[] {
-    const mine = getProjects().filter((p) => !p.platform && !(EXPOSED_ROLES as readonly string[]).includes(p.info?.role ?? '')).map((p) => p.name);
+    const mine = getProjects().filter((p) => !p.platform && !(EXPOSED_ROLES as readonly string[]).includes(p.info?.role ?? '') && canWriteIn(p.name)).map((p) => p.name);
     const sel = getProject();
-    const list = [...(sel ? [sel] : []), ...mine.filter((n) => n !== sel)];
+    const list = [...(sel && mine.includes(sel) ? [sel] : []), ...mine.filter((n) => n !== sel)];
     return current && !list.includes(current) ? [current, ...list] : list;
   }
   /// One entry per template release (name + version). A release passed on from
@@ -735,7 +738,7 @@
         icon={agent.name.slice(0, 2).toUpperCase() || 'NEW'}
         color="#2980b9"
         name={agent.name || 'New Agent'}
-        meta={creatingNew ? 'new agent' : `${agent.created_by && agent.created_by === $currentUser?.id ? 'yours' : agent.created_by ? `owner ${agent.created_by}` : 'unowned'} · ${agent.status}`}
+        meta={creatingNew ? 'new agent' : `${agent.created_by && agent.created_by === $currentUser?.id ? 'yours' : agent.created_by ? `owner ${personName(agent.created_by)}` : 'unowned'} · ${agent.status}`}
         nodes={treeNodes}
         steps={agentSteps}
         wizard={creatingNew}

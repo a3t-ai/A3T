@@ -4,6 +4,7 @@
   /// changes to it. Deep debugging is the Studio's.
   import { navigateTo, navigateToDetail } from '$lib/stores/panels.svelte.ts';
   import { isInfosec } from '$lib/stores/auth';
+  import { personName, delegationChain } from '$lib/stores/people.svelte.ts';
   import { factsOf, ago, dur, type AgentRec, type TemplateRec } from './agentData';
   import type { AgentLive } from './agentLive.svelte';
 
@@ -43,7 +44,7 @@
       ...live.convs.map((c) => ({ kind: 'conv' as const, ic: 'TEST', ts: Date.parse(c.updated_at), title: c.title || 'Test chat', meta: `${c.message_count} messages · ${c.session_id}` })),
       ...live.decisions.map((d) => ({ kind: d.decision, ic: d.decision === 'allow' ? 'OK' : d.decision === 'ask' ? 'ASK' : 'DENY', ts: d.ts,
         title: `${d.decision === 'allow' ? 'allowed' : d.decision === 'ask' ? 'asked for approval' : 'blocked'}: ${d.action}`,
-        meta: `${d.resource}${d.obo ? ` · on behalf of ${d.obo}` : ''}${d.agentVersion ? ` · version ${d.agentVersion}` : ''}${d.policyIds.length ? ` · ${d.policyIds.join(', ')}` : ''}${d.reason ? ` · ${d.reason}` : ''}`, err: d.decision === 'deny' })),
+        meta: `${d.resource}${d.obo ? ` · on behalf of ${personName(d.obo)}` : ''}${d.raw?.via?.length ? ` · ${delegationChain(d.raw).join(' → ')}` : ''}${d.impersonatedBy ? ` · acted by ${personName(d.impersonatedBy)}` : ''}${d.agentVersion ? ` · version ${d.agentVersion}` : ''}${d.policyIds.length ? ` · ${d.policyIds.join(', ')}` : ''}${d.reason ? ` · ${d.reason}` : ''}`, err: d.decision === 'deny' })),
     ];
     const keep = (i: Item) => view === 'all' || (view === 'err' ? i.kind === 'run' && !!i.err : i.kind === view);
     return all.filter(keep).sort((a, b) => b.ts - a.ts).slice(0, 200);

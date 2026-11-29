@@ -610,7 +610,10 @@ impl TaskHandler for AgentHandler {
             Some(format!("{}/{}", ctx.namespace, ctx.name)),
             owner,
             role_ceiling.as_deref(),
-        );
+        )
+        // Its calls are about its own project (they name none): that project's
+        // policies and its org's decide them, and its log keeps them.
+        .in_project(record.namespace.clone());
 
         // What the user is working on (org from the project, recent items from
         // their other sessions), remembered with each chat message: user_context.rs.

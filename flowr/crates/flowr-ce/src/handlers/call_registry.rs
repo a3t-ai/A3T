@@ -726,6 +726,19 @@ impl TaskHandler for RegistryHandler {
                     .map(TaskResult::new)
                     .map_err(|e| RuntimeError::task_failed(&task.name, e))
             }
+            // What the caller may do in project `namespace` (none | read | run |
+            // write) and the org that owns it (null: a personal project), for flows
+            // that put something into a project the caller names (an agent made in
+            // another project or org).
+            "project_access" => {
+                let ns = s("namespace");
+                let g = flowr_policy::namespace::namespace_guard();
+                let access = if g.enforcing() { g.access(&ctx.principal, &ns).await } else { flowr_policy::namespace::NsAccess::Write };
+                Ok(TaskResult::new(json!({
+                    "namespace": ns, "access": crate::access::access_name(access),
+                    "org_id": crate::access::project_org(&ns).await,
+                })))
+            }
             // A flow's releases, and which one callers without a pin get.
             "versions" => {
                 let store = storage(ctx)?;

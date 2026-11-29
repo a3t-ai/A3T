@@ -87,7 +87,8 @@ async fn one_agent(State(s): State<Arc<dyn StorageBackend>>, p: Option<Extension
     let own = policy.as_deref().and_then(|y| flowr_policy::policy_file::PolicyFile::parse(y).ok());
     let ceiling = own.as_ref().and_then(|f| f.role_ceiling.clone());
     let human = Principal::human(owner.clone(), vec![flowr_policy::roles::ADMIN.into(), flowr_policy::roles::OPERATOR.into(), flowr_policy::roles::VIEWER.into()]);
-    let as_agent = Principal::agent_for(flowr_policy::AgentId(id.clone()), &human, None, Some(owner.clone()), ceiling.as_deref());
+    let as_agent = Principal::agent_for(flowr_policy::AgentId(id.clone()), &human, None, Some(owner.clone()), ceiling.as_deref())
+        .in_project(Some(project.clone()));
     let hook = flowr_policy::policy_hook();
     let probe = |action: flowr_policy::Action, resource: flowr_policy::Resource| {
         let mut attributes = serde_json::Map::new();

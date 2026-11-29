@@ -362,6 +362,19 @@ pub async fn manages_org_security(s: &dyn StorageBackend, principal: &Principal,
     role == "admin" || role == "securityadmin"
 }
 
+/// Does `principal` manage the security of project `namespace`: platform
+/// InfoSec, the admins and security admins of the org that owns it, or — a
+/// personal project — its owner?
+pub async fn manages_project_security(s: &dyn StorageBackend, principal: &Principal, namespace: &str) -> bool {
+    if platform_infosec(principal) {
+        return true;
+    }
+    match crate::access::project_org(namespace).await {
+        Some(org) => manages_org_security(s, principal, &org).await,
+        None => flowr_policy::namespace::namespace_guard().owns_personal(principal, namespace).await,
+    }
+}
+
 pub(crate) async fn may_manage(s: &dyn StorageBackend, principal: &Principal, org: &str) -> Result<(), Response> {
     if platform_infosec(principal) {
         return Ok(());

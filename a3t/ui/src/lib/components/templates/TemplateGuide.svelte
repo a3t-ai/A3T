@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   import { getSession } from '$lib/stores/auth';
   /// A template as people meet it: a blueprint to understand, then copy or use.
   /// About (what it is, and the choice: clone and edit, or use an agent already
@@ -185,7 +186,7 @@
             <button class="tg-btn sm" onclick={() => base?.template && onopentemplate?.(base.template)} disabled={!base.template}>Open it</button></li>
         {/if}
         <li><span class="k">Owner</span>
-          <div>{readOnly ? 'Built into A3T or shared with you — read-only here.' : 'Yours.'} Project <span class="mono">{ns}</span>{template.created_by ? `, made by ${template.created_by}` : ''}.</div>
+          <div>{readOnly ? 'Built into A3T or shared with you — read-only here.' : 'Yours.'} Project <span class="mono">{ns}</span>{template.created_by ? `, made by ${personName(template.created_by)}` : ''}.</div>
           <span></span></li>
       </ul>
     </section>
@@ -298,10 +299,6 @@
   .tg-fields li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 13px; }
   .tg-fields small { color: var(--text-4); font-size: 11.5px; }
   .tg-fields em { flex-basis: 100%; font-style: normal; font-size: 12px; color: var(--text-3); }
-  .tg-facts { list-style: none; margin: 0; padding: 0; }
-  .tg-facts li { display: flex; gap: 12px; padding: 8px 2px; border-bottom: 1px solid var(--divider, var(--border)); font-size: 13px; }
-  .tg-facts li:last-child { border-bottom: 0; }
-  .tg-facts b { flex: 0 0 110px; color: var(--text-3); font-weight: 500; }
   .tg-dim { margin: 0; font-size: 13px; color: var(--text-3); }
   .tg-err { margin: 0; font-size: 12.5px; color: var(--err, #b42318); }
   .tg-next { display: flex; gap: 8px; flex-wrap: wrap; }

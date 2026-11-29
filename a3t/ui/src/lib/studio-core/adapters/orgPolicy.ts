@@ -1,7 +1,7 @@
 /// An org's policy files, kept in A3T's database (`/security/orgs/{org}/…`).
 /// In the Studio they show inside each of the org's projects (a ref's project is
 /// still `org:<handle>`: the files belong to the org, not to one project).
-import { orgPolicy, orgsApi, projectsApi, type OrgPolicyCheck, type OrgPolicyFileDetail, type OrgPolicyFiles, type ReplayResult } from '$lib/services/api';
+import { orgPolicy, orgsApi, projectsApi, peopleApi, type OrgPolicyCheck, type OrgPolicyFileDetail, type OrgPolicyFiles, type ReplayResult } from '$lib/services/api';
 
 export type { ReplayResult };
 import { fail, ok, type Result } from '../items';
@@ -70,3 +70,14 @@ export const replay = (org: string, change: { files?: { path: string; content: s
 
 export const validate = (org: string, drafts: { path: string; content: string }[], removed: string[] = []): Promise<Result<OrgPolicyCheck>> =>
   safely('validate', async () => result(await orgPolicy.validate(org, drafts, removed), 'validate'));
+
+/// Names for the user ids a file's history names (`{ id: "Ann Lee" }`): name,
+/// else email; ids the server doesn't name for you are left out.
+export const namesOf = async (ids: string[]): Promise<Record<string, string>> => {
+  const want = [...new Set(ids.filter((i) => !!i && !i.includes(':') && !i.includes('@')))];
+  if (!want.length) return {};
+  const r = await peopleApi.names(want);
+  const out: Record<string, string> = {};
+  for (const [id, p] of Object.entries(r.ok ? (r.data?.people ?? {}) : {})) if (p.name || p.email) out[id] = p.name || p.email;
+  return out;
+};

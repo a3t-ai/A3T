@@ -8,6 +8,7 @@
 import { mcpCall, fetchChatSessions, opsApi, canvasApi } from '$lib/services/api';
 import { RESOURCE_CATEGORIES, categorize } from '$lib/core/resources/categories';
 import { displayName } from '$lib/core/naming';
+import { readableError } from '$lib/core/errors';
 import { namespacesFor, inContext, getProject, canvasKind, projectOf, itemProject, getProjects, getShowPlatform, getProfile, loadProjects, canSee, roleIn, type ListKind } from '$lib/stores/context.svelte.ts';
 
 export type AppItem = {
@@ -516,10 +517,12 @@ async function loadAll(source: string): Promise<AppItem[]> {
     const res = await mcpCall('list_runs', { limit: 200 });
     if (!res.ok) throw new Error(res.error ?? 'list_runs failed');
     const PH: Record<string, string> = { faulted: 'failed', pending: 'queued', suspended: 'paused' };
+    // An agent's turn runs in its template's flow (a3t/tmpl_a3t_agent); it is the
+    // agent's work, so it is listed by the agent, in the agent's project.
     return rows(res.data, 'runs').map((r: any) => ({
-      id: r.run_id, label: r.flow ?? r.run_id,
-      namespace: itemProject('execution', r.namespace || undefined, r),
-      sub: [r.trigger, r.started_at || r.created_at ? relTime(r.started_at ?? r.created_at) : '', r.duration_us ? dur(r.duration_us) : '', r.error ? String(r.error).slice(0, 80) : ''].filter(Boolean).join(' · '),
+      id: r.run_id, label: r.agent ? `${displayName({ name: r.agent, namespace: r.project })} · turn` : (r.flow ?? r.run_id),
+      namespace: itemProject('execution', (r.agent ? r.project : r.namespace) || undefined, r),
+      sub: [r.trigger, r.started_at || r.created_at ? relTime(r.started_at ?? r.created_at) : '', r.duration_us ? dur(r.duration_us) : '', r.error ? readableError(String(r.error)).slice(0, 80) : ''].filter(Boolean).join(' · '),
       status: PH[r.phase] ?? r.phase,
     }));
   }

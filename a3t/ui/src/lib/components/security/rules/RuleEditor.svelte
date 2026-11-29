@@ -66,7 +66,9 @@
   let draftNote = $state('');
   async function draft() {
     drafting = true; draftNote = '';
-    const res = await draftPolicy(org, desc, { projects, files: (files?.files ?? []).map((f) => f.path), roles });
+    // Opened for one project (seed): the rule is drafted for it, and applies to it.
+    const one = !agent && seed?.projects?.length === 1 ? seed.projects[0] : undefined;
+    const res = await draftPolicy(org, desc, { projects, files: (files?.files ?? []).map((f) => f.path), roles, project: one });
     drafting = false;
     if (!res.ok) { draftNote = res.error; return; }
     const f = res.draft.files[0]; const y = parse(f.yaml); const got = rulesOf(y)[0];
