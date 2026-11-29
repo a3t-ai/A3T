@@ -917,34 +917,33 @@ conversation, because the request the user would approve is never raised."
         // ── Agent Instance Tools ──────────────────────────────────────
         Tool {
             name: "create_agent".to_string(),
-            description: "Create an agent instance from a template. Creates the workflow + optional triggers. Returns agent_id.".to_string(),
+            description: "Create an agent from a template: the same record the console's Agents › New makes. \
+It is a draft that answers at once on the shared runtime. Pass template = the template's id as list_agent_templates gives it \
+(e.g. \"tmpl_a3t_agent\", the chat agent); it runs the template's current version. project = the project it belongs to; \
+name = its function in a few words: name \"acme_support\" in project \"shop-demo\" makes agent_shop_demo_acme_support. \
+It creates the agent only: no resources, no triggers. Returns its id, project, template version and endpoints.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "description": "Template ref: 'name' or 'name:version'" },
-                    "namespace": { "type": "string", "default": "default" },
-                    "agent_id": { "type": "string", "description": "Custom agent ID. Auto-generated if omitted." },
-                    "config": {
+                    "template": { "type": "string", "description": "The template's id from list_agent_templates, e.g. \"tmpl_a3t_agent\". No namespace or version needed." },
+                    "version": { "type": "string", "description": "Only to pin an older release of the template; leave out for its current version." },
+                    "project": { "type": "string", "description": "The project the agent belongs to, e.g. \"shop-demo\"." },
+                    "name": { "type": "string", "description": "Its function in a few words, e.g. \"acme_support\"; the id becomes agent_<project>_<name>." },
+                    "agent_mode": { "type": "string", "enum": ["persistent", "session", "ephemeral", "reactive"], "description": "How it remembers: persistent (across sessions, the default), session, ephemeral (nothing), reactive." },
+                    "values": {
                         "type": "object",
-                        "description": "Agent config overrides: system_prompt, llm_resource, memory_resource, tools, etc.",
+                        "description": "Its own settings over the template's. Leave out llm_resource and memory to use the platform's.",
                         "properties": {
                             "system_prompt": { "type": "string" },
-                            "llm_resource": { "type": "string" },
-                            "memory_resource": { "type": "string" },
-                            "memory_namespace": { "type": "string" },
+                            "llm_resource": { "type": "string", "description": "A model resource \"<project>/<name>\" the user named." },
+                            "temperature": { "type": "number" },
                             "max_iterations": { "type": "integer" },
-                            "ttl": { "type": "integer" },
-                            "tools": { "type": "array" },
-                            "mcp_servers": { "type": "array" }
+                            "mcp_servers": { "type": "array", "items": { "type": "string" } },
+                            "enabled_tools": { "type": "array", "items": { "type": "string" } }
                         }
-                    },
-                    "triggers": {
-                        "type": "array",
-                        "description": "Triggers to create: [{kind: 'webhook', path: '/chat'}, {kind: 'cron', expression: '*/5 * * * *'}]",
-                        "items": { "type": "object" }
                     }
                 },
-                "required": ["template"]
+                "required": ["template", "project", "name"]
             }),
         },
         Tool {
@@ -959,7 +958,7 @@ conversation, because the request the user would approve is never raised."
         },
         Tool {
             name: "get_agent".to_string(),
-            description: "Get agent instance details including config, session state, and triggers.".to_string(),
+            description: "One agent: its record, what its status means (a draft answers on the shared runtime), and its activity from its turn log — turns, failed, today's and the latest, the figures on its Metrics tab.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

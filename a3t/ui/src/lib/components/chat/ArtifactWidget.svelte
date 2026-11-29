@@ -11,29 +11,35 @@
   } = $props();
 
   const spec = $derived(ARTIFACTS[kind]);
-  const ns = $derived(data?.namespace ?? 'default');
+  // An agent card is named by its record: its project and its id (the server
+  // takes both from the agent, not from the call's arguments).
+  const ns = $derived(data?.namespace || (kind === 'agent' ? '' : 'default'));
   const name = $derived(data?.name ?? '');
   const text = $derived(toEditorText(data?.raw ?? '', spec.format));
 
   // Everything in the registry opens in the Studio; a draft is not there yet.
-  const hasPanel = $derived(kind !== 'flow_draft' && !!name);
-  /// An agent opens on its own page (what it does, remembers, was blocked from).
-  const agentId = $derived.by(() => { if (kind !== 'agent') return ''; try { const j = JSON.parse(data?.raw ?? '{}'); return j.id ?? j.agent_id ?? ''; } catch { return ''; } });
+  const hasPanel = $derived(kind !== 'flow_draft' && kind !== 'agent' && !!name);
 </script>
 
 <div class="widget">
   <div class="widget-head">
     <div class="widget-id">
       <span class="widget-kind">{spec.label}</span>
-      <span class="widget-name">{ns}/{name}</span>
+      <span class="widget-name">{ns ? `${ns}/${name}` : name}</span>
     </div>
     <div class="widget-actions">
-      <button class="wbtn" class:accent={spec.draft} onclick={() => onopen?.({ kind, namespace: ns, name, text })}>
-        {spec.draft ? 'Review' : 'Open'}
-      </button>
+      {#if kind === 'agent'}
+        <!-- An agent opens on its own page (what it does, remembers, was blocked from). -->
+        <button class="wbtn" title="Open the agent" disabled={!name}
+          onclick={() => navigateToDetail('agents', 'Agents', name)}>Open</button>
+      {:else}
+        <button class="wbtn" class:accent={spec.draft} onclick={() => onopen?.({ kind, namespace: ns, name, text })}>
+          {spec.draft ? 'Review' : 'Open'}
+        </button>
+      {/if}
       {#if hasPanel}
-        <button class="wbtn" title={kind === 'agent' && agentId ? 'Open the agent' : 'Open in Studio'}
-          onclick={() => kind === 'agent' && agentId ? navigateToDetail('agents', 'Agents', agentId) : openInStudio(kind as Exclude<ArtifactKind, 'flow_draft'>, ns, name)}>↗</button>
+        <button class="wbtn" title="Open in Studio"
+          onclick={() => openInStudio(kind as Exclude<ArtifactKind, 'flow_draft' | 'agent'>, ns, name)}>↗</button>
       {/if}
     </div>
   </div>
