@@ -1194,10 +1194,15 @@ impl DeployAgent {
         format!("{}/{}", self.project, self.id)
     }
 
-    /// The name a new canvas for it gets: `cnv_<project>_<agent>`.
+    /// The name a new canvas for it gets, by the ID standard (a3t/NAMING.md):
+    /// `cnv_<namespace>_<function>` — the agent's function is its id less
+    /// `agent_<namespace>_`, and the namespace is written with `_` for `-`.
     pub(crate) fn canvas_name(&self) -> String {
-        let clean: String = self.id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
-        format!("cnv_{}_{}", self.project, clean)
+        let snake = |t: &str| -> String { t.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect() };
+        let ns = snake(&self.project);
+        let id = snake(&self.id);
+        let function = id.strip_prefix(&format!("agent_{ns}_")).or_else(|| id.strip_prefix("agent_")).unwrap_or(&id);
+        format!("cnv_{ns}_{function}")
     }
 
     /// `base` made this agent's canvas: its turn flow, its ref, never shared.
@@ -1460,7 +1465,9 @@ mod agent_deploy_tests {
             "variables": "{\"target\":\"acme-web/flow_acme_turn\"}" });
         let a = DeployAgent::from_row(&row).unwrap();
         assert_eq!((a.turn_flow.as_str(), a.project.as_str(), a.agent_ref()), ("acme-web/flow_acme_turn", "acme-web", "acme-web/agt-7".to_string()));
-        assert_eq!(a.canvas_name(), "cnv_acme-web_agt_7");
+        assert_eq!(a.canvas_name(), "cnv_acme_web_agt_7");
+        let std = DeployAgent::from_row(&json!({ "id": "agent_jay_demo_helpdesk", "namespace": "jay-demo", "org_id": "o" })).unwrap();
+        assert_eq!(std.canvas_name(), "cnv_jay_demo_helpdesk", "cnv_<namespace>_<function>");
         let plain = DeployAgent::from_row(&json!({ "id": "agt-8", "variables": "{}" })).unwrap();
         assert_eq!((plain.turn_flow.as_str(), plain.project.as_str(), plain.name.as_str()), (AGENT_TURN_FLOW, "default", "agt-8"));
         let bare = DeployAgent::from_row(&json!({ "id": "agt-9", "variables": "{\"target\":\"tmpl_x\"}" })).unwrap();
