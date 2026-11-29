@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_profile
-  version: 1.1.1
+  version: 1.2.0
   title: Profile and handle
   metadata:
     description: >
@@ -285,7 +285,7 @@ do:
         when: '${ $context._dry }'
         then: rename-preview
     - default:
-        then: rename-profile
+        then: rename-policies
 - rename-preview:
     set:
       ok: true
@@ -294,6 +294,17 @@ do:
       to: '${ $context._args.handle }'
       moves: '${ $context._reports }'
     then: end
+# The personal space's rules (policy files) move to the new handle, following its projects.
+- rename-policies:
+    call: registry
+    with:
+      operation: move_policy_owner
+      from: '${ $context._old }'
+      to: '${ $context._args.handle }'
+      moves: '${ $context._moves }'
+      dry_run: false
+    export:
+      as: '${ $context + {_policies: .} }'
 - rename-profile:
     call: lancedb
     with:

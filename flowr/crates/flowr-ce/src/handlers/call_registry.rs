@@ -661,6 +661,19 @@ impl TaskHandler for RegistryHandler {
                     .map(TaskResult::new)
                     .map_err(|e| RuntimeError::task_failed(&task.name, e))
             }
+            // A personal space renamed: its policy files move to the new handle and
+            // follow its moved projects (`moves`: [{from, to}]). Before the profile row changes.
+            "move_policy_owner" => {
+                let store = storage(ctx)?;
+                let moves: Vec<(String, String)> = with.get("moves").and_then(|v| v.as_array()).map(|a| a.iter()
+                    .map(|m| (m.get("from").and_then(|v| v.as_str()).unwrap_or_default().to_string(), m.get("to").and_then(|v| v.as_str()).unwrap_or_default().to_string()))
+                    .filter(|(f, t)| !f.is_empty() && !t.is_empty()).collect()).unwrap_or_default();
+                let dry_run = with.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+                crate::org_policy::move_owner(store.as_ref(), &ctx.principal, &s("from"), &s("to"), &moves, dry_run)
+                    .await
+                    .map(TaskResult::new)
+                    .map_err(|e| RuntimeError::task_failed(&task.name, e))
+            }
             // Reload the policy set everywhere (after a change the gate can't see,
             // such as a new agent that inherits its parent's policy). Harmless to repeat.
             "policies_reload" => {

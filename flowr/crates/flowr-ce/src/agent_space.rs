@@ -173,6 +173,16 @@ fn col(row: &Value, k: &str) -> String {
     row.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string()
 }
 
+/// The ids of the agents in these projects.
+pub async fn agent_ids_in(storage: &dyn StorageBackend, projects: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for ns in projects {
+        let rows = query_platform_table(storage, "agent_configs", Some(format!("namespace = {}", sql_quote(ns))), 10_000).await.unwrap_or_default();
+        out.extend(rows.iter().map(|r| col(r, "id")).filter(|i| !i.is_empty()));
+    }
+    out
+}
+
 fn project_of(row: &Value) -> String {
     let p = col(row, "namespace");
     if p.is_empty() { "default".into() } else { p }

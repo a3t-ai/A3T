@@ -131,7 +131,7 @@ pub async fn inherited_policies(s: &dyn StorageBackend) -> Vec<(String, String, 
     out
 }
 
-pub(crate) async fn policy_of(s: &dyn StorageBackend, id: &str) -> Option<Value> {
+pub async fn policy_of(s: &dyn StorageBackend, id: &str) -> Option<Value> {
     query_platform_table(s, TABLE, Some(format!("agent_id = {}", sql_quote(id))), 1).await.ok()?.into_iter().next()
 }
 
@@ -343,4 +343,210 @@ pub(super) async fn get_security(State(s): St, p: P, Path(id): Path<String>) -> 
             "note": "The agent's own policy travels with it when it is copied. The A3T baseline and the policies of the org running it apply too; they can only narrow what it may do.",
         }))
     }.await)
+}
+
+// ── The agent's rules as policy files (`agent:<id>` on `/security/orgs/:key/…`) ──
+//
+// One rules editor at every level (`.ai/POLICY_LEVELS.md`): an agent's own policy
+// is served as the file `policies/profile.yaml`, and each policy it inherits as a
+// read-only `inherited/<ancestor>.yaml`, in the shape an org's files have.
+
+/// Where an agent's own policy shows as a file.
+pub const PROFILE_PATH: &str = "policies/profile.yaml";
+
+/// An inherited policy's file path.
+pub fn inherited_path(parent: &str) -> String {
+    format!("inherited/{parent}.yaml")
+}
+
+/// The owner whose settings and change queue apply to agent `id`: its org's
+/// slug, or (an agent in a personal project) its owner's handle. The caller must
+/// be able to read the agent.
+pub(crate) async fn owner_key(s: &dyn StorageBackend, principal: &Principal, id: &str) -> Result<String, Response> {
+    let row = agent_for(s, principal, id, false).await?;
+    owner_of_row(s, &row).await.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("agent {id:?} belongs to no org or personal space")))
+}
+
+async fn owner_of_row(s: &dyn StorageBackend, row: &Value) -> Option<String> {
+    let org = org_slug(s, row).await;
+    if !org.is_empty() {
+        return Some(org);
+    }
+    let project = query_platform_table(s, "projects", Some(format!("namespace = {}", sql_quote(&project_of(row)))), 1).await
+        .ok()?.into_iter().next()?;
+    match col(&project, "owner_kind").as_str() {
+        "user" => crate::org_policy::handle_of_user(s, &col(&project, "owner_id")).await,
+        "org" => Some(col(&project, "owner")).filter(|o| !o.is_empty()),
+        _ => None,
+    }
+}
+
+/// `GET /security/orgs/agent:<id>/files`.
+pub(crate) async fn files_view(s: &dyn StorageBackend, principal: &Principal, id: &str) -> Reply {
+    let row = agent_for(s, principal, id, false).await?;
+    let can_edit = may_change_policy(s, principal, &row).await.is_ok();
+    let project = project_of(&row);
+    let mut files = Vec::new();
+    if let Some(p) = policy_of(s, id).await {
+        let last = history_of(s, id).await.into_iter().next();
+        files.push(json!({
+            "path": PROFILE_PATH, "kind": "policy", "content": col(&p, "policy"),
+            "version": last.as_ref().map(|h| col(h, "version")).unwrap_or_default(),
+            "updated_at": col(&p, "updated_at"), "enforced": true, "shadow": false,
+            "project": project, "read_only": !can_edit,
+        }));
+    }
+    for (child, _, parent, yaml) in inherited_policies(s).await {
+        if child != id {
+            continue;
+        }
+        let last = history_of(s, &parent).await.into_iter().next();
+        files.push(json!({
+            "path": inherited_path(&parent), "kind": "policy", "content": yaml,
+            "version": last.as_ref().map(|h| col(h, "version")).unwrap_or_default(),
+            "updated_at": last.as_ref().map(|h| col(h, "at")).unwrap_or_default(), "enforced": true, "shadow": false,
+            // Compiled for this agent, under its project (as the policy set does).
+            "project": project, "read_only": true, "inherited_from": parent,
+        }));
+    }
+    ok(json!({
+        "org": format!("agent:{id}"), "agent": id, "owner": owner_of_row(s, &row).await,
+        "projects": Vec::<String>::new(), "can_edit": can_edit, "files": files,
+    }))
+}
+
+/// `GET /security/orgs/agent:<id>/file?path=`: the file and its versions.
+pub(crate) async fn file_view(s: &dyn StorageBackend, principal: &Principal, id: &str, path: &str) -> Reply {
+    let row = agent_for(s, principal, id, false).await?;
+    let can_edit = may_change_policy(s, principal, &row).await.is_ok();
+    let (of, read_only) = if path == PROFILE_PATH {
+        (id.to_string(), !can_edit)
+    } else if let Some(parent) = path.strip_prefix("inherited/").and_then(|p| p.strip_suffix(".yaml")) {
+        if !inherited_policies(s).await.iter().any(|(c, _, p, _)| c == id && p == parent) {
+            return Err(err(StatusCode::NOT_FOUND, format!("agent {id} inherits nothing from {parent}")));
+        }
+        (parent.to_string(), true)
+    } else {
+        return Err(err(StatusCode::NOT_FOUND, format!("agent {id} has no file {path}: its rules are {PROFILE_PATH}")));
+    };
+    let now = policy_of(s, &of).await;
+    let history = history_of(s, &of).await;
+    if now.is_none() && history.is_empty() {
+        return Err(err(StatusCode::NOT_FOUND, format!("agent {id} has no file {path}")));
+    }
+    ok(json!({
+        "org": format!("agent:{id}"), "path": path, "read_only": read_only,
+        "file": now.map(|r| json!({ "kind": "policy", "content": col(&r, "policy"),
+            "version": history.first().map(|h| col(h, "version")).unwrap_or_default(),
+            "updated_at": col(&r, "updated_at"), "enforced": true })),
+        "history": history.iter().map(|h| json!({
+            "version": col(h, "version"), "action": col(h, "action"), "content": col(h, "policy"), "by": col(h, "by"), "at": col(h, "at"),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Only the agent's own file is written here; what it inherits is changed on the ancestor.
+fn own_path(id: &str, path: &str) -> Result<(), Response> {
+    if path == PROFILE_PATH {
+        return Ok(());
+    }
+    if let Some(parent) = path.strip_prefix("inherited/").and_then(|p| p.strip_suffix(".yaml")) {
+        return Err(err(StatusCode::FORBIDDEN, format!("{path} is inherited: change it on agent {parent}")));
+    }
+    Err(err(StatusCode::BAD_REQUEST, format!("agent {id}'s rules are one file, {PROFILE_PATH}")))
+}
+
+/// `PUT /security/orgs/agent:<id>/file?path=policies/profile.yaml` `{content}`.
+pub(crate) async fn put_view(s: &dyn StorageBackend, principal: &Principal, id: &str, path: &str, content: &str) -> Reply {
+    own_path(id, path)?;
+    save_policy(s, principal, id, content, None).await
+}
+
+/// `DELETE /security/orgs/agent:<id>/file?path=policies/profile.yaml`.
+pub(crate) async fn delete_view(s: &dyn StorageBackend, principal: &Principal, id: &str, path: &str) -> Reply {
+    own_path(id, path)?;
+    drop_policy(s, principal, id, None).await
+}
+
+/// `POST /security/orgs/agent:<id>/validate` `{files?: [{path, content}], removed?: [path]}`:
+/// would its own file, as drafted, compile (and load with every other policy)?
+/// Nothing is saved. The answer has an org validate's shape.
+pub(crate) async fn validate_view(s: &dyn StorageBackend, principal: &Principal, id: &str, b: &Value) -> Reply {
+    let row = agent_for(s, principal, id, false).await?;
+    let draft = match draft_of(id, b)? {
+        Some(d) => d,
+        None => policy_of(s, id).await.map(|r| col(&r, "policy")),
+    };
+    let checked = vec![PROFILE_PATH];
+    let Some(yaml) = draft else {
+        // Removed (or nothing drafted and none saved): nothing to compile.
+        return ok(json!({ "ok": true, "checked": checked, "compiled": { "files": [] } }));
+    };
+    let gate = crate::policy_gate::get().ok_or_else(|| err(StatusCode::NOT_IMPLEMENTED, "agent security policies need FlowR EE"))?;
+    ok(match gate.compile_agent_policy(&project_of(&row), id, &yaml).await {
+        Ok(c) => json!({ "ok": true, "checked": checked, "compiled": { "files": [{
+            "path": PROFILE_PATH, "kind": "policy", "name": c.get("name"), "placement": c.get("placement"),
+            "cedar": c.get("cedar"), "hidden_apps": c.get("hidden_apps") }] } }),
+        Err(e) => json!({ "ok": false, "checked": checked, "errors": [e] }),
+    })
+}
+
+/// The agent's own file as a change drafts it: `Some(Some(text))`, `Some(None)`
+/// when the change removes it, `None` when the change doesn't touch it. Errors
+/// on any other path (inherited files are changed on the ancestor).
+pub fn draft_of(id: &str, b: &Value) -> Result<Option<Option<String>>, Response> {
+    if let Some(f) = b.get("files").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+        own_path(id, &col(f, "path"))?;
+        return Ok(Some(Some(col(f, "content"))));
+    }
+    let removed: Vec<String> = b.get("removed").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default();
+    for p in &removed {
+        own_path(id, p)?;
+    }
+    Ok(if removed.is_empty() { None } else { Some(None) })
+}
+
+/// For a replay of agent `id`'s change: the caller may read it, its project, the
+/// agents its policy reaches (itself and every agent inheriting from it, with
+/// their projects), and the org id its decisions are logged under.
+pub struct ReplayScope {
+    pub project: String,
+    /// `(agent, its project)`: itself first, then those inheriting from it.
+    pub agents: Vec<(String, String)>,
+    pub log_orgs: Vec<String>,
+}
+
+pub async fn replay_scope(s: &dyn StorageBackend, principal: &Principal, id: &str) -> Result<ReplayScope, Response> {
+    let row = agent_for(s, principal, id, false).await?;
+    let project = project_of(&row);
+    let mut agents = vec![(id.to_string(), project.clone())];
+    for (child, child_project, parent, _) in inherited_policies(s).await {
+        if parent == id && !agents.iter().any(|(a, _)| a == &child) {
+            agents.push((child, child_project));
+        }
+    }
+    let mut log_orgs = Vec::new();
+    for (_, p) in &agents {
+        let o = crate::access::audit_org(Some(p)).await;
+        if !log_orgs.contains(&o) {
+            log_orgs.push(o);
+        }
+    }
+    Ok(ReplayScope { project, agents, log_orgs })
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn only_its_own_file_is_drafted() {
+        let d = draft_of("a1", &json!({ "files": [{ "path": PROFILE_PATH, "content": "kind: a3t/policy" }] })).ok().unwrap();
+        assert_eq!(d, Some(Some("kind: a3t/policy".to_string())));
+        assert_eq!(draft_of("a1", &json!({ "removed": [PROFILE_PATH] })).ok().unwrap(), Some(None));
+        assert_eq!(draft_of("a1", &json!({})).ok().unwrap(), None);
+        // What it inherits is changed on the ancestor; other paths aren't its.
+        assert_eq!(draft_of("a1", &json!({ "files": [{ "path": inherited_path("gov"), "content": "x" }] })).err().unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(draft_of("a1", &json!({ "files": [{ "path": "policies/other.yaml", "content": "x" }] })).err().unwrap().status(), StatusCode::BAD_REQUEST);
+    }
 }
