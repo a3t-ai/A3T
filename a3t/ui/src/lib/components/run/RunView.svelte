@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   /// One run, live (console spec §6–§8): its status and what it did step by
   /// step, the journal, a timeline, resume points to re-run from — and, for a
   /// debug run paused at a breakpoint, the controls to continue, step, or edit
@@ -6,6 +7,7 @@
   import { untrack } from 'svelte';
   import { runsApi, answerApproval, mcpCall, type DebugCommand } from '$lib/services/api';
   import { navigateToDetail } from '$lib/stores/panels.svelte.ts';
+  import { readableError } from '$lib/core/errors';
   import { nodeKey, type FlowDebug } from './debugState.svelte.ts';
 
   /// `shared`: the flow's state shared with the editor graph — this view
@@ -29,7 +31,7 @@
   import DetailActionsBar from '$lib/shell/DetailActionsBar.svelte';
   import { detailsPane } from '$lib/shell/detailsPane';
   import { setDetailActions } from '$lib/stores/detailActions.svelte.ts';
-  const item = !!title && !!detailsPane();
+  const item = $derived(!!title && !!detailsPane());
   const framed = $derived(!!view);
 
   type Step = { step_key: string; status: string; class?: string; duration_us?: number; attempts?: number; edited?: boolean;
@@ -268,7 +270,7 @@
       if (r.kind === 'wait_for_events') listening.set(r.wait_id, at);
       if (r.kind === 'approval_requested') asking.set(r.wait_id, at);
       if (r.kind === 'approval_decided' && asking.has(r.wait_id)) {
-        life.push({ from: asking.get(r.wait_id)!, to: at, kind: 'paused', title: `Waiting for approval — answered by ${r.by}` });
+        life.push({ from: asking.get(r.wait_id)!, to: at, kind: 'paused', title: `Waiting for approval — answered by ${personName(r.by)}` });
         asking.delete(r.wait_id);
       }
       if (r.kind === 'event_received' && listening.has(r.wait_id)) {
@@ -415,7 +417,7 @@
             {#if detailTab === 'input'}
               <pre>{pretty(rec?.input ?? (paused?.step_key === selected ? paused?.input : undefined))}</pre>
             {:else if detailTab === 'output'}
-              {#if rec?.kind === 'step_failed'}<pre class="err">{pretty(rec.error)}</pre>{:else}<pre>{pretty(rec?.output)}</pre>{/if}
+              {#if rec?.kind === 'step_failed'}<pre class="err">{readableError(pretty(rec.error))}</pre>{:else}<pre>{pretty(rec?.output)}</pre>{/if}
             {:else if detailTab === 'context'}
               <pre>{pretty(contextAfter(selected))}</pre>
             {:else}
@@ -553,7 +555,7 @@
     {/if}
     {#if message}<div class="rv-msg">{message}</div>{/if}
     {#if notice && !message}<div class="rv-msg ok">{notice}</div>{/if}
-    {#if run.error && !framed}<div class="rv-msg">{run.error}</div>{/if}
+    {#if run.error && !framed}<div class="rv-msg">{readableError(run.error)}</div>{/if}
 
     {#if editing}
       <div class="rv-edit">
@@ -588,10 +590,10 @@
             <ul class="rows wide">
               <li><span class="lbl">Class</span><span class="val">{cls?.label ?? failure.class} · <span class="mono">{failure.code}</span>{failure.status ? ` · HTTP ${failure.status}` : ''}</span><span></span></li>
               {#if failure.step}<li><span class="lbl">Step</span><span class="val mono">{failure.step}</span><button class="btn2" onclick={() => { selected = failure.step; tab = 'steps'; onview?.('steps'); }}>See</button></li>{/if}
-              <li><span class="lbl">The caller saw</span><span class="val">{failure.user_message || '—'}</span><span></span></li>
+              <li><span class="lbl">The caller saw</span><span class="val">{readableError(failure.user_message) || '—'}</span><span></span></li>
             </ul>
           {/if}
-          <pre class="code out">{failure?.detail || run.error}</pre>
+          <pre class="code out">{readableError(failure?.detail || run.error)}</pre>
         </div>
       {/if}
       <div class="card">

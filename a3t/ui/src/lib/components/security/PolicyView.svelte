@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName, delegationChain } from '$lib/stores/people.svelte.ts';
   /// Rules, Changes, Settings and Files — one view of what is allowed, attached
   /// at any level (.ai/POLICY_LEVELS.md): an org, a personal space, a project
   /// (its owner's rules, filtered to it), an agent (its own rules and what it
@@ -15,7 +16,8 @@
   import { POLICY_STARTERS, type PolicyDir } from '$lib/studio-ui';
   import { openInStudio } from '$lib/stores/panels.svelte.ts';
   import { isInfosec } from '$lib/stores/auth';
-  import { orgPolicy, securityPolicies, securityCatalogue, idp, audit as auditApi, type PolicyBroken, type PolicyChange, type ReplayResult, type AuditVerify, type OrgPolicyFiles, type OrgSettings, type OrgGovernance, type CatalogueEntry } from '$lib/services/api';
+  import { testPeople, testPrincipal, type TestPerson } from './testPrincipal';
+  import { orgPolicy, securityPolicies, securityCatalogue, audit as auditApi, type PolicyBroken, type PolicyChange, type ReplayResult, type AuditVerify, type OrgPolicyFiles, type OrgSettings, type OrgGovernance, type CatalogueEntry } from '$lib/services/api';
 
   type Level = 'org' | 'personal' | 'project' | 'agent' | 'platform';
   let { owner, level, ownerLabel = '', project = '', agent = null, orgId = '', canEdit: canEditProp = false, icon = 'PO', name, meta, tab = $bindable('rules'), platformCedar = '', settingsExtra, startNew = false }: {
@@ -258,25 +260,18 @@
   const infosec = isInfosec();
   const ACTIONS = ['mcp:call', 'tool:invoke', 'resource:create', 'resource:update', 'resource:delete', 'llm:call', 'flow:start', 'flow:deploy'];
   const RES_TYPES = ['Tool', 'Resource', 'Llm', 'Flow', 'Runtime'];
-  // A3T roles a realm role carries (as the server canonicalizes them at sign-in).
-  const CANON: Record<string, string[]> = {
-    superadmin: ['SuperAdmin', 'SecurityAdmin', 'Admin', 'Operator', 'Viewer'], securityadmin: ['SecurityAdmin'],
-    admin: ['Admin', 'Operator', 'Viewer'], operator: ['Admin', 'Operator', 'Viewer'], developer: ['Admin', 'Operator', 'Viewer'], viewer: ['Viewer'],
-  };
-  let users = $state<any[]>([]);
-  async function loadUsers() { if (users.length) return; const u = await idp.users(); users = u.ok ? (u.data?.users ?? []) : []; }
+  let users = $state<TestPerson[]>([]);
+  async function loadUsers() { if (users.length) return; users = await testPeople(); }
   let tUser = $state(''); let tAction = $state('mcp:call'); let tType = $state('Tool'); let tId = $state('list_flows');
   // svelte-ignore state_referenced_locally
   let tProject = $state(project);
   let testRes = $state<any>(null);
   async function runTest() {
     busy = 'test'; testRes = null;
-    if (!tUser) { busy = ''; testRes = { error: 'Pick a person.' }; return; }
-    const who = await idp.getUser(tUser);
-    if (!who.ok) { busy = ''; testRes = { error: who.error ?? 'Could not read that person.' }; return; }
-    const roles = [...new Set(((who.data?.roles ?? []) as string[]).flatMap((r) => CANON[r.toLowerCase()] ?? []))];
     // An agent's rules: decided as that agent, acting for the person picked.
-    const principal = agent ? { kind: 'agent', agent_id: agent, on_behalf_of: tUser, roles } : { kind: 'human', user_id: tUser, roles };
+    const p = await testPrincipal(tUser, agent ? { agent_id: agent } : undefined);
+    if ('error' in p) { busy = ''; testRes = { error: p.error }; return; }
+    const principal = p.principal;
     const ns = tProject || undefined;
     const r = await securityPolicies.test({ principal, action: tAction, resource: { type: tType, id: tId, ...(ns ? { attributes: { namespace: ns } } : {}) }, include_registry: true });
     busy = ''; testRes = r.ok ? r.data : { error: r.error ?? `HTTP ${r.status}` };
@@ -379,7 +374,7 @@
               {#if pDraft.ok}<div class="note okn">✓ {pDraft.files.length === 1 ? 'It works' : `The ${pDraft.files.length} files work`} with {who_}'s other files{pDraft.tries > 1 ? ` (asked again ${pDraft.tries - 1}×: the first ${pDraft.tries === 2 ? 'draft' : 'drafts'} didn't check)` : ''}. Nothing is enforced until you save.</div>
               {:else}<div class="note bad">It still doesn't check after {pDraft.tries} tries: {pDraft.errors.join('; ')}. Fix it here (Check again) or describe the rule differently.</div>{/if}
               {#if pReplay}<div class="note">{pReplay.replayed} decisions of the last {pReplay.days} days replayed: <b>{pReplay.flipped} would change</b>.
-                {#if pReplay.flips.length}<ul>{#each pReplay.flips.slice(0, 15) as x (x.ts_ms + x.resource)}<li class="mono">{x.before} → {x.after} · {x.principal}{x.on_behalf_of ? ` for ${x.on_behalf_of}` : ''} · {x.action} {x.resource}</li>{/each}</ul>{/if}</div>{/if}
+                {#if pReplay.flips.length}<ul>{#each pReplay.flips.slice(0, 15) as x (x.ts_ms + x.resource)}<li class="mono">{x.before} → {x.after} · {personName(x.principal)}{x.on_behalf_of ? ` for ${personName(x.on_behalf_of)}` : ''} · {x.action} {x.resource}</li>{/each}</ul>{/if}</div>{/if}
               <div class="acts">
                 <button class="btn2" disabled={!!busy || pBusy} onclick={recheck}>Check again</button>
                 <button class="btn2" disabled={!!busy || pBusy} onclick={replayDraft}>{busy === 'prp' ? 'Replaying…' : 'Replay the last 7 days'}</button>
@@ -406,7 +401,7 @@
                     <button class="lnk2" disabled={!!busy} onclick={() => replayFile(f.path, f.enforced === false)}>{busy === `rp:${f.path}` ? 'replaying…' : f.enforced === false ? 'replay switching it on' : 'replay without it'}</button></span>{/if}
                   {#if replays[f.path]}{@const rp = replays[f.path]}
                     <div class="note">{rp.replayed} decisions of the last {rp.days} days replayed: <b>{rp.flipped} would change</b>{rp.skipped ? ` (${rp.skipped} events skipped)` : ''}.
-                      {#if rp.flips.length}<ul>{#each rp.flips.slice(0, 20) as x (x.ts_ms + x.resource)}<li class="mono">{x.before} → {x.after} · {x.principal}{x.on_behalf_of ? ` for ${x.on_behalf_of}` : ''} · {x.action} {x.resource}{x.project ? ` · ${x.project}` : ''}</li>{/each}</ul>{/if}</div>
+                      {#if rp.flips.length}<ul>{#each rp.flips.slice(0, 20) as x (x.ts_ms + x.resource)}<li class="mono">{x.before} → {x.after} · {personName(x.principal)}{x.on_behalf_of ? ` for ${personName(x.on_behalf_of)}` : ''} · {x.action} {x.resource}{x.project ? ` · ${x.project}` : ''}</li>{/each}</ul>{/if}</div>
                   {/if}</li>
               {/each}
             </ul>
@@ -464,7 +459,7 @@
           {:else}
             {#each pendingChanges as c (c.id)}
               <div class="review">
-                <p><b>{c.summary}</b> · {c.by} · {when(c.at)}</p>
+                <p><b>{c.summary}</b> · {personName(c.by)} · {when(c.at)}</p>
                 {#if c.target === 'file' && c.op === 'save'}<pre class="mono cedar">{c.payload?.content ?? ''}</pre>{/if}
                 {#if c.target === 'agent' && c.op === 'save'}<pre class="mono cedar">{c.payload?.policy ?? ''}</pre>{/if}
                 {#if c.target === 'file' && c.op === 'enforce'}<p class="dim">Enforced after it: {(c.payload?.enforced ?? []).join(', ') || 'none'}</p>{/if}
@@ -483,7 +478,7 @@
             <div class="card-head"><h3>3 · Decided</h3><span>latest first</span></div>
             <ul class="rows wide">
               {#each changes.filter((c) => c.status !== 'pending') as c (c.id)}
-                <li><span class="lbl">{c.status}</span><span class="val">{c.summary} · by {c.by} · {c.status} by {c.decided_by} {when(c.decided_at ?? '')}{c.note ? ` · ${c.note}` : ''}</span><span></span></li>
+                <li><span class="lbl">{c.status}</span><span class="val">{c.summary} · by {personName(c.by)} · {c.status} by {personName(c.decided_by)} {when(c.decided_at ?? '')}{c.note ? ` · ${c.note}` : ''}</span><span></span></li>
               {/each}
             </ul>
           </div>
@@ -530,7 +525,7 @@
     {#if decisions === null}<p class="dim">Reading the log…</p>
     {:else if decisions.length}
       <ul class="tl">{#each decisions.slice(0, 100) as d, i (i)}<li class="ev" class:err={d.decision === 'deny'}><span class="ic">{d.decision === 'deny' ? '✕' : '?'}</span>
-        <div><div class="t">{d.principal_id}{d.on_behalf_of ? ` for ${d.on_behalf_of}` : ''} · <span class="mono">{d.action}</span> {d.resource_type} <span class="mono">{d.resource_id}</span></div>{#if d.reason}<div class="m">{d.reason}</div>{/if}</div><time>{whenMs(d.ts_ms)}</time></li>{/each}</ul>
+        <div><div class="t">{delegationChain(d).join(' → ')} · <span class="mono">{d.action}</span> {d.resource_type} <span class="mono">{d.resource_id}</span></div>{#if d.reason}<div class="m">{d.reason}</div>{/if}</div><time>{whenMs(d.ts_ms)}</time></li>{/each}</ul>
     {:else}<p class="empty">Nothing refused or asked here in the last 30 days.</p>{/if}
   </div>
 {/snippet}

@@ -355,6 +355,8 @@ async fn main() -> anyhow::Result<()> {
                     .layer(Extension(auth_config.clone()));
                 let base = ce_router
                     .merge(Router::new().route("/security/audit", get(audit_handler)).layer(Extension(storage.clone())))
+                    // Names for user ids, for whoever shares a space with them (people.rs).
+                    .merge(Router::new().route("/people/names", get(people::names_handler)).layer(Extension(storage.clone())))
                     // AUD-4: check an org's decision chains for gaps and edits.
                     .merge(Router::new().route("/security/audit/verify", get(audit_verify_handler)).layer(Extension(storage.clone())))
                     // The permission catalogue roles and rules are built from (a3t/policies/catalogue.yaml).
@@ -811,8 +813,14 @@ async fn audit_handler(
     match flowr_ce::decision_log::recall(&q).await {
         Ok((records, aql)) => {
             let next = (records.len() >= limit && q.like.is_none()).then(|| records.last().and_then(|r| r["ts_ms"].as_u64())).flatten();
+            // A1: the people these decisions name, by name (whoever may read a
+            // decision may read who it names).
+            let people = match storage.as_ref() {
+                Some(axum::Extension(s)) => flowr_ce::people_names::names(s.as_ref(), &flowr_ce::people_names::ids_in_decisions(&records)).await,
+                None => Default::default(),
+            };
             axum::Json(serde_json::json!({
-                "count": records.len(), "records": records, "scope": scope, "orgs": q.orgs,
+                "count": records.len(), "records": records, "people": people, "scope": scope, "orgs": q.orgs,
                 "next_before_ms": next, "aql": aql, "source": "ADB EPISODIC (durable, every pod)",
             })).into_response()
         }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   /// Runtimes — where live systems are operated. Items is the drill-down (host →
   /// runtime → the agents and flows deployed on it); the one picked opens here in
   /// the agents' frame. Configuration lives in Canvas; this is operations:
@@ -438,7 +439,7 @@
             {:else}
               {@const d = row.deployment}
               {@const sv = SERVING[row.serving] ?? SERVING.serving}
-              {#if d.state === 'paused'}<div class="note warn">Paused {ago(d.pausedAt)}{d.pausedBy ? ` by ${d.pausedBy}` : ''}{d.pauseReason ? ` — “${d.pauseReason}”` : ''}. Trigger callers get HTTP {row.callersGetWhenPaused}; every other request is refused until it is resumed.</div>{/if}
+              {#if d.state === 'paused'}<div class="note warn">Paused {ago(d.pausedAt)}{d.pausedBy ? ` by ${personName(d.pausedBy)}` : ''}{d.pauseReason ? ` — “${d.pauseReason}”` : ''}. Trigger callers get HTTP {row.callersGetWhenPaused}; every other request is refused until it is resumed.</div>{/if}
               {#if tab === 'overview'}
                 <div class="card">
                   <div class="card-head"><h3>1 · {sv.label}</h3><span>{sv.hint}</span></div>
@@ -457,7 +458,7 @@
                     <li><span class="lbl">Mode</span><span class="val">{d.mode}</span><span></span></li>
                     <li><span class="lbl">Canvas</span><span class="val mono">{d.canvas || 'the default canvas'}</span>{#if d.canvas}<button class="btn2" onclick={() => editCanvas(d)}>Open</button>{:else}<span></span>{/if}</li>
                     {#if d.kind === 'agent'}<li><span class="lbl">Runs flow</span><span class="val mono">{d.flowRef}</span><span></span></li>{/if}
-                    <li><span class="lbl">Deployed</span><span class="val">{ago(d.deployedAt)}{d.deployedBy ? ` by ${d.deployedBy}` : ''}</span><span></span></li>
+                    <li><span class="lbl">Deployed</span><span class="val">{ago(d.deployedAt)}{d.deployedBy ? ` by ${personName(d.deployedBy)}` : ''}</span><span></span></li>
                     <li><span class="lbl">Refused</span><span class="val">{row.stats.refused} request{row.stats.refused === 1 ? '' : 's'} refused by policy or pause</span><span></span></li>
                   </ul>
                 </div>

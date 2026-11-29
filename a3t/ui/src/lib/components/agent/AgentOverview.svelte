@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   /// Overview — in the order its maker works: its endpoints and token, a test
   /// here, the code to call it from an app (folded), then its status (open,
   /// keys, turns, memory, lineage — each opens where it is changed) and where to
@@ -147,15 +148,15 @@
     <div class="card-head"><h3>Status</h3><span>what is true now, and what to do about it</span><span class="grow"></span><button class="link" onclick={() => load(agent.id)}>Refresh</button></div>
     <ul class="st">
       <li class:bad={blocked}><span class="k">Calls</span>
-        <div>{#if blocked}<b>Blocked</b> — every call is refused{lastBlock?.type === 'blocked' ? ` since ${ago(lastBlock.at)}${lastBlock.by ? `, by ${lastBlock.by}` : ''}${lastBlock.payload?.reason ? ` (${lastBlock.payload.reason})` : ''}` : ''}.
-          {:else}<b>Open</b> — it answers every call with one of its keys or a user's sign-in{lastBlock?.type === 'unblocked' ? `; unblocked ${ago(lastBlock.at)}${lastBlock.by ? ` by ${lastBlock.by}` : ''}` : ''}.{/if}
+        <div>{#if blocked}<b>Blocked</b> — every call is refused{lastBlock?.type === 'blocked' ? ` since ${ago(lastBlock.at)}${lastBlock.by ? `, by ${personName(lastBlock.by)}` : ''}${lastBlock.payload?.reason ? ` (${lastBlock.payload.reason})` : ''}` : ''}.
+          {:else}<b>Open</b> — it answers every call with one of its keys or a user's sign-in{lastBlock?.type === 'unblocked' ? `; unblocked ${ago(lastBlock.at)}${lastBlock.by ? ` by ${personName(lastBlock.by)}` : ''}` : ''}.{/if}
           {#if askBlock}<div class="row ask"><input type="text" class="grow" bind:value={reason} placeholder="Why (kept in its history)" />
             <button class="btn2 danger" disabled={blocking} onclick={() => toggleBlock(true)}>{blocking ? 'Blocking…' : 'Block calls'}</button><button class="link" onclick={() => (askBlock = false)}>Cancel</button></div>{/if}</div>
         {#if canEdit}{#if blocked}<button class="btn2" disabled={blocking} onclick={() => toggleBlock(false)}>{blocking ? '…' : 'Unblock'}</button>{:else if !askBlock}<button class="btn2 danger" onclick={() => (askBlock = true)}>Block</button>{:else}<span></span>{/if}{:else}<span></span>{/if}</li>
 
       <li class:bad={keys !== null && !live.length}><span class="k">Keys</span>
         <div>{#if !canEdit}<span class="dim">Seen by those who can change its project.</span>{:else if keys === null}…{:else if !live.length}<b>None</b> — apps can't call it.{:else}
-          {#each live as k (k.id)}<span class="line"><b>{k.name}</b> <span class="mono">{k.prefix}…</span> — made by {k.created_by} {ago(k.created_at)}, {k.last_used_at ? `last used ${ago(k.last_used_at)}` : 'never used'}</span>{/each}{/if}</div>
+          {#each live as k (k.id)}<span class="line"><b>{k.name}</b> <span class="mono">{k.prefix}…</span> — made by {personName(k.created_by)} {ago(k.created_at)}, {k.last_used_at ? `last used ${ago(k.last_used_at)}` : 'never used'}</span>{/each}{/if}</div>
         {#if canEdit}<button class="btn2" onclick={() => ongo('keys')}>{keys !== null && !live.length ? 'Make a key' : 'Manage keys'}</button>{:else}<span></span>{/if}</li>
 
       <li class:bad={(turns?.failed ?? 0) > 0}><span class="k">Answers</span>
@@ -183,7 +184,7 @@
         <button class="btn2" onclick={() => ongo('lineage')}>Lineage</button></li>
 
       <li><span class="k">Changes</span>
-        <div>{#if events === null}…{:else if !events.length}No changes recorded.{:else}Last: {describeEvent(events[0])}{events[0].by ? `, by ${events[0].by}` : ''}, {ago(events[0].at)}.{/if}</div>
+        <div>{#if events === null}…{:else if !events.length}No changes recorded.{:else}Last: {describeEvent(events[0])}{events[0].by ? `, by ${personName(events[0].by)}` : ''}, {ago(events[0].at)}.{/if}</div>
         <button class="btn2" onclick={() => ongo('audit')}>History</button></li>
     </ul>
     {#if err}<p class="err">{err}</p>{/if}
@@ -239,7 +240,6 @@
   }
   .eps .bad, .bad { color: var(--err); }
   .mono { font-family: var(--font-mono); font-size: 0.92em; }
-  pre.code { margin: 0; padding-right: 80px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .next { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
   .go { display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; }
   .go .ttl { border: 0; background: none; padding: 0; text-align: left; font: 600 14px var(--font-sans); color: var(--text-1); cursor: pointer; }

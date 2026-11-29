@@ -435,19 +435,47 @@ async fn drop_branch(State(s): St, p: P, Path((id, name)): Path<(String, String)
     }.await)
 }
 
-/// The new agent of a promote or fork: a copy of `source`'s row with a new id and
-/// name, in the same project, and its own space.
-fn new_agent_row(source: &Value, b: &Value, by: &str) -> Result<(String, Value), Response> {
+/// `[a-z0-9_]`, runs of anything else as one `_`, none at the ends.
+fn id_slug(v: &str) -> String {
+    v.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
+        .split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_")
+}
+
+/// The function part of agent id `id` (`agent_<project>_<function>`): what is
+/// left without `agent_<project>_` for the first of `projects` it starts with,
+/// else without `agent_`.
+fn function_of(id: &str, projects: &[&str]) -> String {
+    let id = id_slug(id);
+    for p in projects {
+        if let Some(f) = id.strip_prefix(&format!("agent_{}_", id_slug(p))).filter(|f| !f.is_empty()) {
+            return f.to_string();
+        }
+    }
+    id.strip_prefix("agent_").unwrap_or(&id).to_string()
+}
+
+/// The new agent of a promote, fork or copy: a copy of `source`'s row with a new
+/// id and name, for `project`, and its own space.
+fn new_agent_row(source: &Value, b: &Value, by: &str, project: &str) -> Result<(String, Value), Response> {
     let spec = b.get("new_agent").unwrap_or(b);
-    // Its id is its name, agent_<project>_<function> (a3t/NAMING.md), from the
-    // name asked for (or the source's, with "_copy").
-    let slug = |v: &str| v.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
-        .split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_");
-    let id = spec.get("id").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| {
-        let ns = slug(&project_of(source));
-        let want = slug(spec.get("name").and_then(|v| v.as_str()).unwrap_or(&format!("{}_copy", col(source, "name"))));
-        if want.starts_with(&format!("agent_{ns}_")) { want } else { format!("agent_{ns}_{}", want.trim_start_matches("agent_")) }
-    });
+    // Its id is its name, agent_<project>_<function> (a3t/NAMING.md), in the
+    // project it goes to, from the name asked for (or the source's function,
+    // with "_copy"). A name that already carries a project prefix — the
+    // source's or the target's — keeps only its function, so the prefix is
+    // never doubled (agent_acme_web_bot_fork, not agent_acme_web_web_bot_fork).
+    let id = match spec.get("id").and_then(|v| v.as_str()) {
+        Some(id) => id.to_string(),
+        None => {
+            let from = project_of(source);
+            let wanted = spec.get("name").and_then(|v| v.as_str()).map(str::to_string)
+                .unwrap_or_else(|| format!("{}_copy", function_of(&col(source, "id"), &[&from])));
+            let f = function_of(&wanted, &[project, &from]);
+            if f.is_empty() {
+                return Err(err(StatusCode::BAD_REQUEST, format!("agent name {wanted:?}: use letters or digits")));
+            }
+            format!("agent_{}_{f}", id_slug(project))
+        }
+    };
     if id.contains('|') || id.contains('~') || id.contains(':') || id.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, format!("agent id {id:?}: no '|', '~' or ':'")));
     }
@@ -479,7 +507,7 @@ async fn copy_into_new_agent(s: &dyn StorageBackend, principal: &Principal, id: 
 async fn copy_new_agent(s: &dyn StorageBackend, principal: &Principal, id: &str, b: &Value, action: &str, extra: Value, flows: Value) -> Result<Value, Response> {
     let (row, sp) = agent_space(s, principal, id, true).await?;
     allowed(principal, if action == "space_clone" { flowr_policy::actions::MEMORY_FORK } else { flowr_policy::actions::MEMORY_PROMOTE }, id).await?;
-    let (new_id, new_row) = new_agent_row(&row, b, principal.id())?;
+    let (new_id, new_row) = new_agent_row(&row, b, principal.id(), &project_of(&row))?;
     if agent_row(s, &new_id).await.is_ok() {
         return Err(err(StatusCode::CONFLICT, format!("agent {new_id:?} already exists")));
     }
@@ -763,7 +791,7 @@ async fn transfer_agent(State(s): St, p: P, Path(id): Path<String>, Json(b): Jso
         let rows = query_platform_table(s, "projects", Some(format!("namespace = {}", sql_quote(&project))), 1).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let target = rows.first().ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no project {project:?}")))?;
         let org_id = col(target, "owner_id");
-        let (new_id, mut new_row) = new_agent_row(&row, &b, principal.id())?;
+        let (new_id, mut new_row) = new_agent_row(&row, &b, principal.id(), &project)?;
         if agent_row(s, &new_id).await.is_ok() {
             return Err(err(StatusCode::CONFLICT, format!("agent {new_id:?} already exists")));
         }
@@ -997,6 +1025,12 @@ pub fn environment() -> String {
     std::env::var("A3T_ENVIRONMENT").ok().filter(|e| !e.is_empty()).unwrap_or_else(|| "prod".to_string())
 }
 
+/// The project an agent belongs to (`None`: no such agent). What an agent does
+/// is about its project, wherever the flow it runs in lives.
+pub async fn project_of_agent(s: &dyn StorageBackend, agent_id: &str) -> Option<String> {
+    agent_row(s, agent_id).await.ok().map(|row| project_of(&row))
+}
+
 /// The version of `agent_id` that runs here: the one pinned to this environment,
 /// else the latest (empty when it has none).
 pub async fn running_version(s: &dyn StorageBackend, agent_id: &str) -> String {
@@ -1197,12 +1231,26 @@ mod tests {
     #[test]
     fn a_new_agent_copies_the_source_row() {
         let src = json!({"id": "a1", "name": "Bot", "template_id": "t", "namespace": "acme", "org_id": "o"});
-        let (id, row) = new_agent_row(&src, &json!({"new_agent": {"id": "a2", "name": "Bot v2"}}), "u1").unwrap();
+        let (id, row) = new_agent_row(&src, &json!({"new_agent": {"id": "a2", "name": "Bot v2"}}), "u1", "acme").unwrap();
         assert_eq!(id, "a2");
         assert_eq!(row["template_id"], "t");
         assert_eq!(row["name"], "Bot v2");
         assert_eq!(row["created_by"], "u1");
-        assert!(new_agent_row(&src, &json!({"id": "a|b"}), "u").is_err());
+        assert!(new_agent_row(&src, &json!({"id": "a|b"}), "u", "acme").is_err());
+    }
+
+    #[test]
+    fn a_new_agents_id_never_doubles_the_project() {
+        let src = json!({"id": "agent_srirammails_demo_jay_support", "name": "Jay support", "namespace": "srirammails-demo"});
+        let id = |b: Value, project: &str| new_agent_row(&src, &b, "u", project).unwrap().0;
+        assert_eq!(id(json!({"name": "jay_support_fork"}), "srirammails-demo"), "agent_srirammails_demo_jay_support_fork");
+        assert_eq!(id(json!({"name": "agent_srirammails_demo_jay_support_fork"}), "srirammails-demo"), "agent_srirammails_demo_jay_support_fork");
+        assert_eq!(id(json!({}), "srirammails-demo"), "agent_srirammails_demo_jay_support_copy");
+        // Into another project: that project's prefix, the function kept.
+        assert_eq!(id(json!({}), "acme-web"), "agent_acme_web_jay_support_copy");
+        assert_eq!(id(json!({"name": "agent_srirammails_demo_jay_support_fork"}), "acme-web"), "agent_acme_web_jay_support_fork");
+        assert_eq!(function_of("agent_acme_web_bot", &["acme-web"]), "bot");
+        assert_eq!(function_of("agent_other_bot", &["acme-web"]), "other_bot");
     }
 }
 

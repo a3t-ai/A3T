@@ -131,6 +131,11 @@ pub enum Principal {
         /// The session of the person it acts for (or its key's call), see `Human`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Box<SessionFacts>>,
+        /// The delegation chain above this agent: the agents (principal ids,
+        /// outermost first) through which the person reached it. Empty when the
+        /// person called it directly.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        via: Vec<String>,
     },
     Service {
         service_id: String,
@@ -249,6 +254,14 @@ impl Principal {
         }
     }
 
+    /// The agents between the person and this agent, outermost first.
+    pub fn via(&self) -> &[String] {
+        match self {
+            Principal::Agent { via, .. } => via,
+            _ => &[],
+        }
+    }
+
     /// The roles this principal carries, whether human or agent.
     pub fn roles(&self) -> &[String] {
         match self {
@@ -314,6 +327,11 @@ impl Principal {
             memory_branch: caller.memory_branch().map(String::from),
             // It acts within its caller's session: same address, channel and sign-in.
             session: caller.session().cloned().map(Box::new),
+            // Called by an agent: that agent, and the chain above it.
+            via: match caller {
+                Principal::Agent { agent_id, via, .. } => via.iter().cloned().chain(std::iter::once(agent_id.0.clone())).collect(),
+                _ => Vec::new(),
+            },
         }
     }
 }
@@ -631,7 +649,7 @@ mod tests {
 
     fn agent_req(action: &str, destructive: bool) -> ExecutionRequest {
         ExecutionRequest {
-            principal: Principal::Agent { session: None,
+            principal: Principal::Agent { via: vec![], session: None,
                 memory_branch: None,
                 agent_id: AgentId("agt-1".into()),
                 on_behalf_of: Some("user::sriram".into()),
@@ -676,7 +694,7 @@ mod tests {
 
     #[test]
     fn principal_telemetry_accessors() {
-        let p = Principal::Agent { session: None,
+        let p = Principal::Agent { via: vec![], session: None,
             memory_branch: None,
             agent_id: AgentId("agt-1".into()),
             on_behalf_of: Some("user::x".into()),
@@ -747,6 +765,11 @@ mod tests {
         let second = Principal::agent_for(AgentId("agt-2".into()), &first, None, None, None);
         assert_eq!(second.roles(), ["Viewer"]);
         assert_eq!(second.on_behalf_of(), Some("usr-sriram"));
+        // The chain is kept: person → agt-1 → agt-2.
+        assert!(first.via().is_empty());
+        assert_eq!(second.via(), ["agt-1"]);
+        let third = Principal::agent_for(AgentId("agt-3".into()), &second, None, None, None);
+        assert_eq!(third.via(), ["agt-1", "agt-2"]);
     }
 
     #[test]

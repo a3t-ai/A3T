@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   /// Releases — where it runs, its versions and its branches. A version is a
   /// snapshot: its template version and a tag on its memory. A branch is a copy of
   /// its memory to try changes on: merged back when only procedures changed and
@@ -207,7 +208,7 @@
     {#if versions?.length}
       <table class="tbl">
         <thead><tr><th>Version</th><th>Code</th><th>Memory</th><th>Note</th><th>By</th><th>When</th></tr></thead>
-        <tbody>{#each versions as v (v.version)}<tr><td class="mono k">v{v.version}</td><td class="mono">{v.template?.id}@{v.template?.version}</td><td class="mono">{v.memory?.tag ?? '—'}</td><td>{v.note || '—'}</td><td class="mono">{v.created_by}</td><td class="when">{ago(v.created_at)}</td></tr>{/each}</tbody>
+        <tbody>{#each versions as v (v.version)}<tr><td class="mono k">v{v.version}</td><td class="mono">{v.template?.id}@{v.template?.version}</td><td class="mono">{v.memory?.tag ?? '—'}</td><td>{v.note || '—'}</td><td title={v.created_by}>{personName(v.created_by)}</td><td class="when">{ago(v.created_at)}</td></tr>{/each}</tbody>
       </table>
     {:else if versions}<p class="dim">No versions yet. A version keeps its code version and a tag on its memory, to come back to.</p>{/if}
 
@@ -216,7 +217,7 @@
       {#each branches ?? [] as b (b.name)}
         <li class="card">
           <div class="row between">
-            <div class="row"><span class="tag dev">branch</span><b class="mono">{b.name}</b><span class="dim">{b.created_by}, {ago(Math.floor(b.point_ts / 1000))}</span></div>
+            <div class="row"><span class="tag dev">branch</span><b class="mono">{b.name}</b><span class="dim">{personName(b.created_by)}, {ago(Math.floor(b.point_ts / 1000))}</span></div>
             <div class="acts">
               <button class="btn2" disabled={!canEdit} onclick={() => (trying = trying === b.name ? '' : b.name)}>{trying === b.name ? 'Close' : 'Try it on this branch'}</button>
               <button class="btn2 primary" disabled={!canEdit || !!busy} onclick={() => review(b.name)}>Merge or promote…</button>

@@ -60,6 +60,10 @@ pub struct AuditRecord {
     pub agent_owner: Option<String>,
     #[serde(default)]
     pub session: Option<String>,
+    /// The agents (principal ids, outermost first) between the person and the
+    /// acting agent: person → via… → agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
     #[serde(default)]
     pub flow: Option<String>,
     /// The version (hash) of the policy set that decided (AUD-2).
@@ -174,6 +178,7 @@ pub fn record_noted(req: &ExecutionRequest, decision: &PolicyDecision, note: Opt
         principal_kind: req.principal.kind().to_string(),
         principal_id: req.principal.id().to_string(),
         on_behalf_of: req.principal.on_behalf_of().map(String::from),
+        via: req.principal.via().to_vec(),
         impersonated_by: req.principal.impersonated_by().map(String::from),
         action: req.action.as_str().to_string(),
         resource_type: req.resource.type_name.clone(),
@@ -228,7 +233,7 @@ mod tests {
     #[test]
     fn records_allow_and_deny() {
         let req = ExecutionRequest {
-            principal: Principal::Agent { session: None,
+            principal: Principal::Agent { via: vec![], session: None,
                 memory_branch: None,
                 agent_id: AgentId("agt-1".into()),
                 on_behalf_of: Some("user::sriram".into()),

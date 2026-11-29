@@ -1,7 +1,7 @@
 <script lang="ts">
   /// Make a new agent from this one: a child that inherits from it, a fork (keeps
   /// its link to the parent), or a clone (independent).
-  import { agentName } from './agentData';
+  import { agentName, agentFunction } from './agentData';
   let { kind, name, projects, current, onmake, oncancel }: {
     kind: 'clone' | 'fork' | 'inherit';
     /// The agent it is made from.
@@ -14,7 +14,7 @@
   } = $props();
 
   // svelte-ignore state_referenced_locally — a starting value, edited from here
-  let newName = $state(`${name.replace(/^agent_[a-z0-9]+_/, '')}_${kind === 'fork' ? 'fork' : kind === 'inherit' ? 'child' : 'copy'}`);
+  let newName = $state(`${agentFunction(current, name)}_${kind === 'fork' ? 'fork' : kind === 'inherit' ? 'child' : 'copy'}`);
   const TITLE = { clone: 'Clone', fork: 'Fork', inherit: 'Inherit from' } as const;
   // svelte-ignore state_referenced_locally
   let project = $state(current);

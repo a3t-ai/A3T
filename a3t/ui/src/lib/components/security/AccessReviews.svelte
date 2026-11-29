@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   /// Access reviews (GOV-11): a snapshot of who holds what in the org — its
   /// members' org roles, people's project roles, its agents' live keys — that
   /// reviewers go through, keeping or revoking each. A revoke applies at once;
@@ -66,7 +67,7 @@
   {:else}
     <ul class="rows wide">
       {#each list as r (r.id)}
-        <li><span class="lbl">{r.status}</span><span class="val">{r.name} · {r.items} items, {r.pending} to decide, {r.revoked} revoked · started {new Date(r.created_at).toLocaleDateString()} by {r.created_by}</span>
+        <li><span class="lbl">{r.status}</span><span class="val">{r.name} · {r.items} items, {r.pending} to decide, {r.revoked} revoked · started {new Date(r.created_at).toLocaleDateString()} by {personName(r.created_by)}</span>
           <button class="btn2" onclick={() => show(r.id)}>Open</button></li>
       {/each}
     </ul>

@@ -4,6 +4,7 @@
 // All requests include Authorization: Bearer <token> when authenticated.
 
 import { API_BASE } from '$lib/config';
+import { rememberPeople } from '$lib/stores/people.svelte.ts';
 
 interface ApiResponse<T = any> {
   ok: boolean;
@@ -582,7 +583,7 @@ export const securityRoles = () => request<{ version: number; roles: any[] }>('/
 export type PolicyBroken = { kind: 'org' | 'agent'; owner: string; org?: string | null; errors: string[]; closed: string[]; since: string };
 
 export type AuditQuery = { org?: string; project?: string; agent?: string; principal?: string; action?: string; decision?: string; since_ms?: number; before_ms?: number; q?: string; limit?: number };
-export interface AuditPage { count: number; records: any[]; scope: string; orgs?: string[]; next_before_ms?: number | null; aql?: string; source?: string }
+export interface AuditPage { count: number; records: any[]; people?: Record<string, PersonName>; scope: string; orgs?: string[]; next_before_ms?: number | null; aql?: string; source?: string }
 /// GOV-11: access reviews of an org.
 export type AccessReview = { id: string; name: string; status: 'open' | 'closed'; created_by: string; created_at: string; closed_at?: string; items: number; pending: number; revoked: number };
 export type AccessReviewItem = { id: string; kind: 'org_role' | 'project_role' | 'agent_key'; subject: string; detail: string; target: any; decision: 'pending' | 'keep' | 'revoke'; decided_by?: string; decided_at?: string };
@@ -598,12 +599,20 @@ export const accessReviews = {
 /// AUD-4: an org's decision chains, checked (gaps, edits, anchors).
 export type AuditVerify = { ok: boolean; records: number; chains: number; unchained: number; gaps: any[]; edits: any[]; broken_links: any[]; anchors_checked: number; anchor_mismatch: any[]; note: string };
 
+/// A person as the console names them (GET /people/names, and the decision log's `people`).
+export type PersonName = { name: string; email: string; handle: string };
+export const peopleApi = {
+  /** Names for user ids: yourself, whoever shares an org or project with you (InfoSec: anyone). */
+  names: (ids: string[]) => request<{ people: Record<string, PersonName> }>(`/people/names?${new URLSearchParams({ ids: ids.join(',') })}`, { method: 'GET' }),
+};
+
 export const audit = {
   verify: (org: string, days = 7) => request<AuditVerify>(`/security/audit/verify?${new URLSearchParams({ org, days: String(days) })}`, { method: 'GET' }),
   query: (q: AuditQuery = {}) => {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
-    return request<AuditPage>(`/security/audit?${p}`, { method: 'GET' });
+    // The people its decisions name come with it: kept, so each shows by name.
+    return request<AuditPage>(`/security/audit?${p}`, { method: 'GET' }).then((r) => { if (r.ok) rememberPeople(r.data?.people); return r; });
   },
   /** Most-recent decisions, newest first. */
   recent: (limit = 100, denialsOnly = false, project?: string) =>

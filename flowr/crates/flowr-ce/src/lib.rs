@@ -45,6 +45,7 @@ pub mod platform_db;
 pub mod policy_gate;
 pub mod org_policy;
 pub mod decision_log;
+pub mod people_names;
 pub mod router;
 pub mod gateway;
 pub mod shared_registry;

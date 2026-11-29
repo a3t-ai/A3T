@@ -39,3 +39,14 @@ export function agentName(namespace: string, name: string): string {
   const fn = raw.replace(/^agent_/, '');
   return fn ? `agent_${ns}_${fn}` : '';
 }
+
+/// The function part of an agent's ID in its project: agent_<namespace>_<function>
+/// → <function> (`agent_acme_web_bot` in `acme-web` → `bot`); an ID outside the
+/// convention loses only its `agent_`. What a copy, fork or child is named from,
+/// so the project prefix is never doubled.
+export function agentFunction(namespace: string, id: string): string {
+  const slug = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const ns = slug(namespace || 'default'), raw = slug(id || '');
+  if (raw.startsWith(`agent_${ns}_`) && raw.length > ns.length + 7) return raw.slice(ns.length + 7);
+  return raw.replace(/^agent_/, '');
+}

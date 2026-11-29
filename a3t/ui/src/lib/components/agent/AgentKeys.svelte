@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   import { isInfosec } from '$lib/stores/auth';
   /// Keys — the tokens apps call this agent with. Every call to its data plane
   /// needs one (or a user's sign-in). A key reaches this agent only: POST /chat
@@ -105,8 +106,7 @@
       </div>
     {:else}<p class="dim">Its keys are shown to, and made by, those who can change project <b class="mono">{agent.namespace}</b>.</p>{/if}
     {#if err}<p class="err">{err}</p>{/if}
-    {#if !canSee}
-    {:else if !keys}<p class="dim">…</p>
+    {#if canSee && !keys}<p class="dim">…</p>
     {:else if live.length}
       <table class="tbl">
         <thead><tr><th>Name</th><th>Key</th><th>Made</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
@@ -114,7 +114,7 @@
           {#each live as k (k.id)}
             <tr>
               <td>{k.name}</td><td class="mono">{k.prefix}…</td>
-              <td><span class="mono">{k.created_by}</span>, {ago(k.created_at)}</td>
+              <td><span title={k.created_by}>{personName(k.created_by)}</span>, {ago(k.created_at)}</td>
               <td>{k.last_used_at ? ago(k.last_used_at) : 'never'}</td>
               <td>{expiry(k)}</td>
               <td class="end">
@@ -128,7 +128,7 @@
           {/each}
         </tbody>
       </table>
-    {:else}
+    {:else if canSee}
       <p class="note warn">No key: apps can't call it. Make one above.</p>
     {/if}
   </div>
@@ -138,7 +138,7 @@
       <div class="card-head"><h3>Revoked or expired</h3><span>calls with these are refused</span></div>
       <table class="tbl">
         <thead><tr><th>Name</th><th>Key</th><th>Made</th><th>Ended</th></tr></thead>
-        <tbody>{#each revoked as k (k.id)}<tr><td>{k.name}</td><td class="mono">{k.prefix}…</td><td><span class="mono">{k.created_by}</span>, {ago(k.created_at)}</td><td>{k.revoked_at ? `revoked ${ago(k.revoked_at)}` : `expired ${ago(k.expires_at ?? '')}`}</td></tr>{/each}</tbody>
+        <tbody>{#each revoked as k (k.id)}<tr><td>{k.name}</td><td class="mono">{k.prefix}…</td><td><span title={k.created_by}>{personName(k.created_by)}</span>, {ago(k.created_at)}</td><td>{k.revoked_at ? `revoked ${ago(k.revoked_at)}` : `expired ${ago(k.expires_at ?? '')}`}</td></tr>{/each}</tbody>
       </table>
     </div>
   {/if}

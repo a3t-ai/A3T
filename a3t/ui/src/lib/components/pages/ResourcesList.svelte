@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { personName } from '$lib/stores/people.svelte.ts';
   import { type WizardStep } from '$lib/components/shared/WizardSteps.svelte';
   import WizardNav from '$lib/components/shared/WizardNav.svelte';
   import WizardHead from '$lib/components/shared/WizardHead.svelte';
@@ -945,7 +946,7 @@ do:
               <li><span class="lbl">Name</span><span class="val">{selected.name}</span><span></span></li>
               <li><span class="lbl">Project</span><span class="val">{selected.namespace}</span><span></span></li>
               <li><span class="lbl">Type</span><span class="val mono">{selected.type}</span><span></span></li>
-              {#if selected.created_at}<li><span class="lbl">Created</span><span class="val">{new Date(selected.created_at).toLocaleString()}{selected.created_by ? ` · ${selected.created_by}` : ''}</span><span></span></li>{/if}
+              {#if selected.created_at}<li><span class="lbl">Created</span><span class="val">{new Date(selected.created_at).toLocaleString()}{selected.created_by ? ` · ${personName(selected.created_by)}` : ''}</span><span></span></li>{/if}
               {#if selected.description}<li><span class="lbl">About</span><span class="val">{selected.description}</span><span></span></li>{/if}
               {#if selected.tags.length}<li><span class="lbl">Tags</span><span class="val">{selected.tags.join(', ')}</span><span></span></li>{/if}
             </ul>
@@ -1400,7 +1401,6 @@ do:
   /* Create form fields */
   .create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--divider); }
   .pf-footer { align-items: center; margin: 0 24px 24px; }
-  .pf-footer .pf-hint { margin: 0 auto 0 0; }
 
   /* Panel layout (matches AgentsList) */
   .panel-layout { display: grid; grid-template-columns: 280px 1fr; height: 100%; }
@@ -1413,7 +1413,6 @@ do:
 
   /* Execution logs */
   .logs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .logs-head h3 { margin-bottom: 0; }
   .exec-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
   .exec-row { border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-surface); overflow: hidden; }
   .exec-summary { display: flex; align-items: center; gap: 12px; padding: 9px 12px; cursor: pointer; font-size: 12px; list-style: none; }
@@ -1458,11 +1457,8 @@ do:
   .cfg-msg.ok { color: var(--ok, #23987f); }
   .cfg-edit { display: flex; flex-direction: column; gap: 8px; margin-bottom: 4px; }
   .cfg-edit-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 8px; align-items: start; }
-  .cfg-edit-row input, .cfg-edit-row select, .cfg-edit-row textarea { width: 100%; font-size: 12px; }
   .cfg-add { align-self: flex-start; }
   .cfg-raw { margin-top: 16px; }
-  .cfg-raw summary { font-size: 12px; color: var(--text-4); cursor: pointer; }
-  .cfg-raw pre { margin-top: 8px; }
   .pf-empty-state { padding: 20px; text-align: center; color: var(--text-4); font-size: 13px; background: var(--bg-subtle); border-radius: var(--r-sm); }
 
   .loading-msg { padding: 40px; text-align: center; color: var(--text-4); font-size: 14px; }
@@ -1483,8 +1479,6 @@ do:
     padding: 8px 12px; border-radius: var(--r-sm);
     white-space: pre-wrap; word-break: break-word;
   }
-  .chat-user .chat-content { background: var(--spec-bg); }
-  .chat-assistant .chat-content { background: var(--bg-surface); border: 1px solid var(--border); }
   .chat-typing { color: var(--text-3); font-style: italic; }
   .chat-input-row { display: flex; gap: 8px; }
   .chat-input {

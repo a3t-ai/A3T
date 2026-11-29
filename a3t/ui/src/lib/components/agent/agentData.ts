@@ -90,6 +90,8 @@ export type Decision = {
   ts: number; decision: 'allow' | 'deny' | 'ask'; allow: boolean; principal: string; obo: string; action: string; resource: string; reason: string;
   /** The policies that decided (exact ids), the policy set's version, and the agent version that ran. */
   policyIds: string[]; policyVersion: string; agentVersion: string; impersonatedBy: string;
+  /** The record as logged, for its delegation chain (person → agents → this one). */
+  raw: any;
 };
 /// Authorization decisions about this agent (ID-2: the log names the agent by
 /// id), read from the durable log on the server (AUD-5). Its owner sees them
@@ -107,7 +109,7 @@ export async function decisionsFor(agent: AgentRec, limit = 500): Promise<{ list
         principal: `${x.principal_kind ?? ''}:${x.principal_id ?? ''}`, obo: x.on_behalf_of ?? '',
         action: x.action ?? '', resource: `${x.resource_type ?? ''}:${x.resource_id ?? ''}`, reason: x.reason ?? '',
         policyIds: Array.isArray(x.policy_ids) ? x.policy_ids : [], policyVersion: x.policy_version ?? '',
-        agentVersion: x.agent_version ?? '', impersonatedBy: x.impersonated_by ?? '',
+        agentVersion: x.agent_version ?? '', impersonatedBy: x.impersonated_by ?? '', raw: x,
       };
     }),
     error: '', scanned: rows.length,
@@ -193,4 +195,4 @@ export const STATUS_WORDS: Record<string, string> = {
 /// An agent's name by the convention agent_<namespace>_<function>, as the control
 /// plane makes it (flow_a3t_agent_control create): "test" in a3t → agent_a3t_test;
 /// a name that already has the prefix is kept; '' when nothing is left to name it.
-export { agentName, chatTrigger } from '$lib/core/naming';
+export { agentName, agentFunction, chatTrigger } from '$lib/core/naming';

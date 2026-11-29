@@ -104,6 +104,9 @@ pub fn store_statement(r: &AuditRecord) -> String {
     if !r.roles.is_empty() {
         f.push(format!("roles = {}", aql_str(&r.roles.join(","))));
     }
+    if !r.via.is_empty() {
+        f.push(format!("via = {}", aql_str(&r.via.join(","))));
+    }
     if let Some(n) = r.seq {
         f.push(format!("seq = {n}"));
     }
@@ -113,8 +116,9 @@ pub fn store_statement(r: &AuditRecord) -> String {
 
 /// The decision in a sentence, for recall by meaning.
 fn sentence(r: &AuditRecord) -> String {
+    let via = if r.via.is_empty() { String::new() } else { format!(" via {}", r.via.join(" → ")) };
     let who = match (&r.agent, &r.on_behalf_of) {
-        (Some(a), Some(p)) => format!("agent {a} for {p}"),
+        (Some(a), Some(p)) => format!("agent {a} for {p}{via}"),
         (Some(a), None) => format!("agent {a}"),
         _ => format!("{} {}", r.principal_kind, r.principal_id),
     };
@@ -136,7 +140,7 @@ pub fn from_row(row: &Value) -> Value {
         "on_behalf_of": s("on_behalf_of"), "impersonated_by": s("impersonated_by"),
         "action": s("action"), "resource_type": s("resource_type"), "resource_id": s("resource_id"),
         "decision": s("decision"), "policy_ids": list("policy_ids"), "reason": s("reason"),
-        "project": s("project"), "org": s("org"), "roles": list("roles"),
+        "project": s("project"), "org": s("org"), "roles": list("roles"), "via": list("via"),
         "agent": s("agent"), "agent_version": s("agent_version"), "agent_owner": s("agent_owner"),
         "session": s("session"), "flow": s("flow"), "policy_version": s("policy_version"),
         "chain": s("chain"), "seq": d.get("seq").and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64))),
@@ -153,6 +157,10 @@ pub fn canonical(v: &Value) -> String {
     [s("id"), n("ts_ms").to_string(), s("principal_kind"), s("principal_id"), s("on_behalf_of"), s("impersonated_by"),
      s("action"), s("resource_type"), s("resource_id"), s("decision"), s("reason"), s("project"), s("org"),
      list("policy_ids"), list("roles"), s("agent"), s("policy_version"), s("chain"), n("seq").to_string(), s("prev_hash")]
+        .into_iter()
+        // The delegation chain, when there is one (records without it hash as before).
+        .chain(Some(list("via")).filter(|v| !v.is_empty()))
+        .collect::<Vec<_>>()
         .join("\u{1f}")
 }
 
@@ -167,7 +175,7 @@ fn as_read(r: &AuditRecord) -> Value {
         "id": r.id, "ts_ms": r.ts_ms, "principal_kind": r.principal_kind, "principal_id": r.principal_id,
         "on_behalf_of": r.on_behalf_of, "impersonated_by": r.impersonated_by, "action": r.action,
         "resource_type": r.resource_type, "resource_id": r.resource_id, "decision": r.decision, "reason": r.reason,
-        "project": r.project, "org": r.org, "policy_ids": r.policy_ids, "roles": r.roles, "agent": r.agent,
+        "project": r.project, "org": r.org, "policy_ids": r.policy_ids, "roles": r.roles, "via": r.via, "agent": r.agent,
         "policy_version": r.policy_version, "chain": r.chain, "seq": r.seq, "prev_hash": r.prev_hash,
     })
 }
@@ -176,6 +184,8 @@ struct Writer {
     storage: Arc<dyn StorageBackend>,
     endpoint: Option<(AdbEndpoint, Instant)>,
     versions: HashMap<String, (String, Instant)>,
+    /// Each agent's project, remembered like its version.
+    projects: HashMap<String, (String, Instant)>,
     /// AUD-4: per org, this process's chain: (last seq, last hash).
     chains: HashMap<String, (u64, String)>,
     /// This process's chain name: `<pod>@<start ms>`.
@@ -220,8 +230,30 @@ impl Writer {
         Some(v).filter(|v| !v.is_empty())
     }
 
-    /// Org and agent version: what the deciding code didn't know.
+    async fn agent_project(&mut self, agent: &str) -> Option<String> {
+        if let Some((p, at)) = self.projects.get(agent) {
+            if at.elapsed() < VERSION_TTL {
+                return Some(p.clone()).filter(|p| !p.is_empty());
+            }
+        }
+        let p = crate::agent_space::project_of_agent(self.storage.as_ref(), agent).await.unwrap_or_default();
+        if self.projects.len() > 10_000 {
+            self.projects.clear();
+        }
+        self.projects.insert(agent.to_string(), (p.clone(), Instant::now()));
+        Some(p).filter(|p| !p.is_empty())
+    }
+
+    /// Project, org and agent version: what the deciding code didn't know.
     async fn complete(&mut self, r: &mut AuditRecord) {
+        // An agent's call that names no project is about the agent's own project
+        // (it runs in a platform flow, `system/flow_system_agent_turn`), so the
+        // project's log and its org's hold it.
+        if r.project.is_none() {
+            if let Some(a) = r.agent.clone() {
+                r.project = self.agent_project(&a).await;
+            }
+        }
         if r.org.is_none() {
             r.org = Some(crate::access::audit_org(r.project.as_deref()).await);
         }
@@ -243,7 +275,7 @@ impl Writer {
 
 async fn writer(storage: Arc<dyn StorageBackend>, mut rx: mpsc::Receiver<AuditRecord>) {
     let pod = std::env::var("HOSTNAME").unwrap_or_else(|_| "pod".into());
-    let mut w = Writer { storage, endpoint: None, versions: HashMap::new(), chains: HashMap::new(),
+    let mut w = Writer { storage, endpoint: None, versions: HashMap::new(), projects: HashMap::new(), chains: HashMap::new(),
         me: format!("{pod}@{}", chrono::Utc::now().timestamp_millis()) };
     let mut last_anchor = Instant::now();
     let mut pending: Vec<AuditRecord> = Vec::new();
