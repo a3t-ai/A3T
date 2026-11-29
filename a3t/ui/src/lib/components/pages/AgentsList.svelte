@@ -361,7 +361,8 @@
     const res = await agentTool('agent_a3t_agents', 'tool_a3t_agent_create', {
       org_id: 'org-default', user_id: $currentUser?.id ?? '',
       id, name: newAgent.name, project: newAgent.namespace,
-      from: { kind: 'template', id: newAgent.template_id, version: newAgent.template_version },
+      // No version: the flow resolves the template's live version (the registry row's can be stale).
+      from: { kind: 'template', id: newAgent.template_id },
       mode: 'template', agent_mode: newAgent.mode,
       values: { ...vars, llm_resource: newAgent.llm, system_prompt: newAgent.system_prompt.trim() || starterInstructions(), temperature: Number(newAgent.temperature) },
       resource_bindings: { llm: newAgent.llm },
@@ -861,7 +862,7 @@
               <p class="pf-hint">The flow that runs each conversation — filled in from the template. Change it only if you know why.</p>
               {:else}
               <dl class="cf-review">
-                <dt>Template</dt><dd>{templateChoices.find((t) => t.id === newAgent.template_id)?.name ?? '—'} v{newAgent.template_version}</dd>
+                <dt>Template</dt><dd>{templateChoices.find((t) => t.id === newAgent.template_id)?.name ?? '—'} (its current version)</dd>
                 <dt>Name</dt><dd class="mono">{agentName(newAgent.namespace, newAgent.name) || '—'}</dd>
                 <dt>Project</dt><dd class="mono">{newAgent.namespace}</dd>
                 <dt>Instructions</dt><dd class="cf-clip">{newAgent.system_prompt.trim().split('\n')[0] || '—'}</dd>
