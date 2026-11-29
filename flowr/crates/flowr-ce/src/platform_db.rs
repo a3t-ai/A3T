@@ -42,6 +42,10 @@ pub trait PlatformDb: Send + Sync {
     /// Make `rows` (fields → strings) the whole table, with `columns` — one step,
     /// creating the table if needed (copying across backends, [`switch`]).
     async fn replace_table(&self, table: &str, columns: &[String], rows: &[Value]) -> Result<(), String>;
+    /// Add UTF-8 `columns` the table lacks (empty in its rows so far); columns it
+    /// has are skipped, so running it again changes nothing. How a platform table
+    /// gets a new column: an insert naming a column the table lacks is refused.
+    async fn add_columns(&self, table: &str, columns: &[String]) -> Result<Value, String>;
     /// Insert `records`, replacing the rows whose `key` columns match (CA-8). ADB does
     /// it in one write (`TableUpsert`); the default is a delete per record, then an insert.
     async fn upsert(&self, table: &str, key: &[&str], records: &[Value]) -> Result<usize, String> {
@@ -352,6 +356,23 @@ impl PlatformDb for LanceDbPlatform {
         t.delete(&flowr_storage::filter::compat(filter)).await.map(|_| ()).map_err(|e| format!("delete error: {e}"))
     }
 
+    async fn add_columns(&self, table: &str, columns: &[String]) -> Result<Value, String> {
+        let t = self.db().await?.open_table(table).execute().await.map_err(|e| format!("open table '{table}' error: {e}"))?;
+        let have = t.schema().await.map_err(|e| format!("schema of '{table}': {e}"))?;
+        let mut new: Vec<&String> = columns.iter().filter(|c| have.field_with_name(c).is_err()).collect();
+        new.dedup();
+        if new.is_empty() {
+            return Ok(json!({"table": table, "added": []}));
+        }
+        let add = arrow_schema::Schema::new(new.iter().map(|c| arrow_schema::Field::new(c.as_str(), arrow_schema::DataType::Utf8, true)).collect::<Vec<_>>());
+        t.add_columns()
+            .transform(lancedb::table::NewColumnTransform::AllNulls(Arc::new(add)))
+            .execute()
+            .await
+            .map_err(|e| format!("add columns to '{table}': {e}"))?;
+        Ok(json!({"table": table, "added": new}))
+    }
+
     async fn replace_table(&self, table: &str, columns: &[String], rows: &[Value]) -> Result<(), String> {
         let cols: Vec<String> = if columns.is_empty() { vec!["id".into()] } else { columns.to_vec() };
         let schema = arrow_schema::Schema::new(cols.iter().map(|c| arrow_schema::Field::new(c, arrow_schema::DataType::Utf8, true)).collect::<Vec<_>>());
@@ -450,6 +471,11 @@ impl PlatformDb for AdbPlatform {
             self.delete(table, &key_filter(key, r)).await?;
         }
         self.insert(table, records).await
+    }
+
+    async fn add_columns(&self, table: &str, columns: &[String]) -> Result<Value, String> {
+        crate::handlers::call_adb::flight_action(&self.ep, "add_columns", &json!({ "table": table, "columns": columns })).await?;
+        Ok(json!({"table": table, "columns": columns}))
     }
 
     async fn replace_table(&self, table: &str, columns: &[String], rows: &[Value]) -> Result<(), String> {
@@ -553,6 +579,11 @@ impl PlatformDb for EmbeddedAdbPlatform {
         let columns: Vec<String> = schema.map(|s| s.keys().cloned().collect()).unwrap_or_default();
         self.write(adb_core::log::Effect::TableCreate { table: table.to_string(), columns }).await?;
         Ok(json!({"created": true, "table": table}))
+    }
+
+    async fn add_columns(&self, table: &str, columns: &[String]) -> Result<Value, String> {
+        self.write(adb_core::log::Effect::TableAddColumns { table: table.to_string(), columns: columns.to_vec() }).await?;
+        Ok(json!({"table": table, "columns": columns}))
     }
 
     async fn update(&self, table: &str, filter: &str, values: &Map<String, Value>) -> Result<(), String> {

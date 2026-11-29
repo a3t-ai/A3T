@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from claude_agent_sdk import AssistantMessage, PermissionResultDeny, ResultMessage, TextBlock, ToolUseBlock  # noqa: E402
+from claude_agent_sdk import AssistantMessage, PermissionResultDeny, ResultMessage, StreamEvent, TextBlock, ToolUseBlock  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 import src.main as w  # noqa: E402
@@ -51,7 +51,12 @@ class FakeClient:
 
 def _result(text=""):
     return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s",
-                         result=text, usage={"input_tokens": 10, "output_tokens": 5})
+                         result=text, total_cost_usd=0.0123456789,
+                         usage={"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000})
+
+
+def _delta(text):
+    return StreamEvent(uuid="u", session_id="s", event={"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}})
 
 
 def _assistant(*blocks):
@@ -76,8 +81,10 @@ def run():
     ok += 1
 
     # 2. The scope comes after the agent's own instructions, and stays when there are none.
-    assert w.system_prompt("Be brief.").startswith("Be brief.") and "only questions about A3T" in w.system_prompt("Be brief.")
-    assert "only questions about A3T" in w.system_prompt(None)
+    #    It is the agent's scope, not the A3T assistant's (UAT J1).
+    assert w.system_prompt("Be brief.").startswith("Be brief.") and "Stay within that agent's purpose" in w.system_prompt("Be brief.")
+    assert "Stay within that agent's purpose" in w.system_prompt(None)
+    assert "A3T and the work" not in w.system_prompt("You answer order questions.")
     ok += 1
 
     # 3. A schema without properties still gets them (the SDK would read its keys as parameters).
@@ -99,7 +106,7 @@ def run():
     assert tc["id"] == "toolu_1" and tc["function"]["name"] == "get_agent" and json.loads(tc["function"]["arguments"]) == {"id": "a1"}
     o = FakeClient.seen[0]
     assert o.tools == [] and o.strict_mcp_config is True and o.setting_sources == [] and o.permission_mode == "default"
-    assert list(o.mcp_servers) == ["a3t"] and o.model == "claude-opus-4-6" and "only questions about A3T" in o.system_prompt
+    assert list(o.mcp_servers) == ["a3t"] and o.model == "claude-opus-4-6" and "Stay within that agent's purpose" in o.system_prompt
     ok += 1
 
     # 5. FlowR parses arguments the way call_llm does (a JSON string → object).
@@ -112,6 +119,10 @@ def run():
     ch = r.json()["choices"][0]
     assert ch["finish_reason"] == "stop" and ch["message"]["content"] == "A3T runs agents." and "tool_calls" not in ch["message"]
     assert FakeClient.seen[0].mcp_servers == {} and FakeClient.seen[0].tools == []
+    # Usage counts the prompt cache, and carries Claude Code's cost (UAT B3).
+    assert r.json()["usage"] == {"prompt_tokens": 1110, "completion_tokens": 5, "total_tokens": 1115,
+                                 "prompt_tokens_details": {"cached_tokens": 1000}, "cost_usd": 0.012346}, r.json()["usage"]
+    assert FakeClient.seen[0].include_partial_messages is False
     ok += 1
 
     # 7. Streaming carries the tool calls too.
@@ -119,7 +130,20 @@ def run():
     r = client.post("/v1/chat/completions", json={"stream": True, "tools": TOOLS, "messages": [{"role": "user", "content": "list"}]})
     chunks = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: {")]
     assert chunks[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"] == "list_agents"
-    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert chunks[-2]["choices"][0]["finish_reason"] == "tool_calls"
+    assert chunks[-1]["choices"] == [] and chunks[-1]["usage"]["cost_usd"] == 0.012346, "the usage frame is last"
+    ok += 1
+
+    # 7b. Text streams as Claude writes it (partial messages), once, then the usage.
+    FakeClient.seen, FakeClient.script = [], [_delta("Your order "), _delta("shipped."),
+                                              _assistant(TextBlock(text="Your order shipped.")), _result("Your order shipped.")]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": [{"role": "user", "content": "ORD-1042?"}]})
+    chunks = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: {")]
+    texts = [c["choices"][0]["delta"].get("content") for c in chunks if c["choices"] and c["choices"][0]["delta"].get("content")]
+    assert texts == ["Your order ", "shipped."], texts
+    assert chunks[0]["choices"][0]["delta"]["role"] == "assistant"
+    assert chunks[-1]["usage"]["prompt_tokens"] == 1110 and FakeClient.seen[0].include_partial_messages is True
+    assert r.text.rstrip().endswith("data: [DONE]")
     ok += 1
 
     # 8. A failed turn (not logged in) is a 502, not an answer.
@@ -130,7 +154,7 @@ def run():
     ok += 1
 
     # 9. Health says what it is.
-    assert client.get("/health").json() == {"ok": True, "scope": "a3t", "local_tools": False}
+    assert client.get("/health").json() == {"ok": True, "scope": "agent", "local_tools": False}
     ok += 1
     print(f"all {ok} checks pass")
 

@@ -35,7 +35,9 @@ export const control = {
 };
 
 export interface TurnSummary { turns: number; failed: number; degraded: number; tool_calls: number; avg_ms: number; last_at: string | null }
-export interface Turn { at: string; session_id: string; outcome: string; iterations: string; tool_calls: string; duration_ms: string; llm: string; knowledge: string; tool_hints: string; degraded: string }
+export interface Turn { at: string; session_id: string; outcome: string; iterations: string; tool_calls: string; duration_ms: string; llm: string; knowledge: string; tool_hints: string; degraded: string;
+  /// Tokens in and out and the cost (USD, '' = not reported) of its model calls; how its output schema check went.
+  tokens_in?: string; tokens_out?: string; cost_usd?: string; output_check?: string }
 export type MemoryType = 'working' | 'episodic' | 'semantic' | 'procedural';
 
 async function tool<T = unknown>(name: string, args: Record<string, unknown>): Promise<{ ok: boolean; data?: T; error?: string }> {
@@ -104,6 +106,7 @@ export function describeEvent(e: AgentEvent): string {
     case 'shared': return `shared with ${p.target === '*' ? 'everyone (public)' : p.target}`;
     case 'unshared': return `no longer shared with ${p.target === '*' ? 'everyone' : p.target}`;
     case 'merged': return `procedures merged in from ${p.from} (${p.procedures ?? 0})`;
+    case 'evolved': return `evolved from ${p.from} into its own agent`;
     // Memory: an entry written or forgotten by hand, a semantic space attached.
     case 'memory_edited': return p.key ? `edited its ${p.type ?? ''} memory entry ${p.key}` : `added a ${p.type ?? ''} memory entry`;
     case 'memory_forgotten': return `forgot its ${p.type ?? ''} memory entry ${p.key ?? ''} (kept in its history, not in reads)`;

@@ -6,7 +6,7 @@
   import type { Snippet } from 'svelte';
   import { discoverServerTools, type ServerTools } from '$lib/services/mcpTools';
   import type { AgentRec } from './agentData';
-  import type { Bindings } from './agentValues';
+  import { schemaProblem, type Bindings } from './agentValues';
 
   type Opt = { value: string; label: string };
   let { agent, bindings = $bindable(), llmResources, mcpResources, canEdit, dirty, saving, saveError, onsave, ondiscard, yaml }: {
@@ -84,6 +84,13 @@
     const cur = bindings.enabled_tools ?? [];
     bindings.enabled_tools = on ? [...new Set([...cur, ...names])] : cur.filter((x) => !names.includes(x));
   }
+  // ── Output: free text, or JSON checked against a schema ──
+  const schemaWhy = $derived(schemaProblem(bindings.output_schema));
+  const EXAMPLE = JSON.stringify({ type: 'object', required: ['answer'], properties: { answer: { type: 'string' } }, additionalProperties: false }, null, 2);
+  function setStructured(on: boolean) {
+    bindings.output_schema = on ? (bindings.output_schema?.trim() || EXAMPLE) : '';
+    if (on && bindings.output_retries == null) bindings.output_retries = 2;
+  }
   const MEMORY = [
     { v: 'persistent', t: 'Across conversations', d: 'what it learns and is told comes back in later conversations' },
     { v: 'session', t: 'One conversation', d: 'it remembers the conversation it is in, then starts fresh' },
@@ -104,9 +111,26 @@
       {#each llmResources as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
     </select>
     <div class="two">
-      <label>Temperature <small>0 = the same answer each time · 1 = varied</small><input type="number" min="0" max="1" step="0.1" bind:value={bindings.temperature} disabled={!canEdit} /></label>
+      <label>Temperature <small>0 = the same answer each time · 1 = varied · agents start at 0.2</small><input type="number" min="0" max="1" step="0.1" bind:value={bindings.temperature} disabled={!canEdit} /></label>
       <label>Steps per message <small>model and tool calls before it must answer</small><input type="number" min="1" max="50" bind:value={bindings.max_iterations} disabled={!canEdit} /></label>
     </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>Output</h3><span>what its answers look like</span></div>
+    <div class="mem">
+      <label class="opt" class:on={!bindings.output_schema?.trim()}><input type="radio" name="out-{agent.id}" checked={!bindings.output_schema?.trim()} disabled={!canEdit} onchange={() => setStructured(false)} /><b>Text</b><span class="dim">it answers in its own words</span></label>
+      <label class="opt" class:on={!!bindings.output_schema?.trim()}><input type="radio" name="out-{agent.id}" checked={!!bindings.output_schema?.trim()} disabled={!canEdit} onchange={() => setStructured(true)} /><b>JSON, checked</b><span class="dim">one JSON value that matches the schema below — nothing else</span></label>
+    </div>
+    {#if bindings.output_schema?.trim()}
+      <label class="lbl" for="schema-{agent.id}">JSON Schema</label>
+      <textarea id="schema-{agent.id}" class="mono" rows="9" spellcheck="false" bind:value={bindings.output_schema} disabled={!canEdit}></textarea>
+      {#if schemaWhy}<p class="err">{schemaWhy}</p>{/if}
+      <div class="two">
+        <label>Retries <small>a reply that doesn't match goes back with the errors; then the call fails (422)</small><input type="number" min="0" max="5" step="1" bind:value={bindings.output_retries} disabled={!canEdit} /></label>
+        <p class="dim note">Callers get the JSON alone. Every answer is checked before it is sent; passes, retries and failures show in Metrics and the Audit log.</p>
+      </div>
+    {/if}
   </div>
 
   <div class="card">
@@ -171,7 +195,7 @@
 
   {#if canEdit}
     <div class="save">
-      <button class="btn2 primary" disabled={!dirty || saving} onclick={onsave}>{saving ? 'Saving…' : 'Save'}</button>
+      <button class="btn2 primary" disabled={!dirty || saving || !!schemaWhy} onclick={onsave}>{saving ? 'Saving…' : 'Save'}</button>
       <button class="btn2 quiet" disabled={!dirty || saving} onclick={ondiscard}>Discard</button>
       <span class="dim">{dirty ? 'Not saved yet. The next message uses what is saved.' : 'Saved: the next message uses this.'}</span>
       {#if saveError && saveError !== 'Saved'}<span class="err">{saveError}</span>{/if}
@@ -223,6 +247,10 @@
   .opt.on { border-color: var(--spec); background: var(--spec-bg); }
   .opt .dim { grid-column: 2; font-size: 12px; }
   .save { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; padding: 10px 0; background: var(--bg-page); }
+  .lbl { display: block; margin: 12px 0 4px; font-size: 12.5px; color: var(--text-2); font-weight: 500; }
+  textarea.mono { font: 12.5px/1.5 var(--font-mono); }
+  .note { margin: 0; align-self: end; font-size: 12px; }
+  .err { color: var(--err); font-size: 12.5px; margin: 6px 0 0; }
   .adv > summary { cursor: pointer; font-size: 12.5px; color: var(--text-3); }
   .mono { font-family: var(--font-mono); font-size: 0.92em; }
 </style>
