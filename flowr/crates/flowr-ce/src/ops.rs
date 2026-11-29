@@ -107,11 +107,6 @@ impl Deployment {
     }
 }
 
-/// The agent id inside an `agentRef` (`ns/id` → `id`).
-fn agent_id_of(agent_ref: &str) -> &str {
-    agent_ref.rsplit('/').next().unwrap_or(agent_ref)
-}
-
 /// The agent a session belongs to: `<agent-id>:session-…` for a configured
 /// agent's chat, or the bare agent id when a message is sent straight to it.
 pub fn agent_of_session(session_id: &str) -> Option<&str> {
@@ -457,35 +452,31 @@ async fn write_runtime_state(
 pub async fn record_deploy(
     storage: &dyn StorageBackend,
     by: &str,
-    flow_ns: &str,
-    flow_name: &str,
+    canvas: &str,
+    spec: &flowr_types::canvas::CanvasSpec,
     runtime: &str,
     namespace: &str,
     mode: &str,
 ) -> Result<Deployment, String> {
-    let flow_ref = format!("{flow_ns}/{flow_name}");
-    let stored = crate::canvas::stored_canvases(storage)
-        .await
-        .into_iter()
-        .find(|(_, _, s)| s.flow_ref == flow_ref);
-    let spec = crate::canvas::resolve_canvas(storage, flow_ns, flow_name).await.ok();
-    let agent_ref = stored.as_ref().map(|(_, _, s)| s.agent_ref.clone()).unwrap_or_default();
-    let (kind, target) = if agent_ref.is_empty() {
-        ("flow", flow_ref.clone())
-    } else {
-        ("agent", agent_id_of(&agent_ref).to_string())
+    // What is deployed is what the canvas deploys: an agent's canvas deploys the
+    // agent (agents share turn flows, so the flow can never stand for it).
+    let flow_ref = spec.flow_ref.clone();
+    let agent_ref = spec.agent_ref.clone();
+    let (kind, target) = match spec.agent_id() {
+        Some(id) => ("agent", id.to_string()),
+        None => ("flow", flow_ref.clone()),
     };
     let id = Deployment::id_for(kind, &target);
     let now = Utc::now();
     let previous = cached(&id);
-    let starts_paused = spec.as_ref().is_some_and(|s| s.lifecycle.state == LifecycleState::Paused);
+    let starts_paused = spec.lifecycle.state == LifecycleState::Paused;
     let d = Deployment {
         id: id.clone(),
         kind: kind.to_string(),
         target,
         flow_ref,
         agent_ref,
-        canvas: stored.as_ref().map(|(n, c, _)| format!("{n}/{c}")).unwrap_or_default(),
+        canvas: canvas.to_string(),
         controller_cr: previous.as_ref().map(|p| p.controller_cr.clone()).unwrap_or_default(),
         runtime: runtime.to_string(),
         namespace: namespace.to_string(),
@@ -495,7 +486,7 @@ pub async fn record_deploy(
             None if starts_paused => "paused".to_string(),
             None => "active".to_string(),
         },
-        paused_response: spec.as_ref().and_then(|s| s.lifecycle.paused_response),
+        paused_response: spec.lifecycle.paused_response,
         paused_by: previous.as_ref().and_then(|p| p.paused_by.clone()),
         paused_at: previous.as_ref().and_then(|p| p.paused_at),
         pause_reason: previous
@@ -585,15 +576,12 @@ pub async fn restart(storage: &dyn StorageBackend, id: &str, by: &str) -> Result
     if d.is_paused() {
         return Err(format!("{} '{}' is paused — resume it before restarting", d.kind, d.target));
     }
-    let (fns, fname) = d
-        .flow_ref
-        .split_once('/')
-        .ok_or_else(|| format!("deployment {} has no flow to re-place", d.id))?;
-    let (rt, eff_ns, mode) = crate::canvas::placement_target(storage, fns, fname, None)
+    let (canvas, spec) = crate::canvas::deployment_canvas(storage, &d).await?;
+    let (rt, eff_ns, mode) = crate::canvas::spec_target(storage, &spec, None)
         .await
         .ok_or_else(|| "no runtime matches the canvas placement any more — edit the canvas or add a runtime".to_string())?;
     let moved = rt.name != d.runtime;
-    let fresh = record_deploy(storage, by, fns, fname, &rt.name, &eff_ns, &mode).await?;
+    let fresh = record_deploy(storage, by, &canvas, &spec, &rt.name, &eff_ns, &mode).await?;
     Ok(json!({
         "restarted": true,
         "deployment": fresh,
@@ -702,10 +690,9 @@ async fn place_among(
     d: &Deployment,
     runtimes: &[RuntimeSpec],
 ) -> Option<(RuntimeSpec, String, String)> {
-    let (fns, fname) = d.flow_ref.split_once('/')?;
-    let spec = crate::canvas::resolve_canvas(storage, fns, fname).await.ok()?;
-    // Only runtimes the runtime policy allows this flow on.
-    let allowed = crate::access::eligible_runtimes(fns, fname, runtimes.to_vec()).await;
+    let (_, spec) = crate::canvas::deployment_canvas(storage, d).await.ok()?;
+    // Only runtimes the runtime policy allows it on (an agent's: its project's).
+    let allowed = crate::canvas::eligible_for(&spec, runtimes.to_vec()).await;
     let placed = flowr_types::canvas::select_runtime(&spec.placement, &allowed)?.clone();
     let ns = if spec.placement.namespace.is_empty() { placed.namespace.clone() } else { spec.placement.namespace.clone() };
     Some((placed, ns, d.mode.clone()))
@@ -865,11 +852,13 @@ pub async fn terminate_runtime(
             Some(spec) => place_among(storage, d, std::slice::from_ref(&spec)).await.map(|(_, ns, _)| ns).unwrap_or(d.namespace.clone()),
             None => d.namespace.clone(),
         };
-        if let Some((fns, fname)) = d.flow_ref.split_once('/') {
-            match record_deploy(storage, by, fns, fname, &rt, &target_ns, &d.mode).await {
-                Ok(_) => moved.push(json!({ "deployment": d.id, "runtime": rt, "action": r.action })),
-                Err(e) => moved.push(json!({ "deployment": d.id, "error": e })),
-            }
+        let placed = match crate::canvas::deployment_canvas(storage, d).await {
+            Ok((canvas, spec)) => record_deploy(storage, by, &canvas, &spec, &rt, &target_ns, &d.mode).await,
+            Err(e) => Err(e),
+        };
+        match placed {
+            Ok(_) => moved.push(json!({ "deployment": d.id, "runtime": rt, "action": r.action })),
+            Err(e) => moved.push(json!({ "deployment": d.id, "error": e })),
         }
     }
     info!(runtime = %name, by = %by, cancelled, rescheduled = moved.len(), recreated = recreate, "runtime terminated");
@@ -1168,15 +1157,31 @@ pub async fn overview(storage: &dyn StorageBackend) -> Value {
         Vec::new()
     };
 
+    // Agents by name, not id: what people call them.
+    let agent_names: HashMap<String, String> = if need_recent {
+        crate::handlers::call_lancedb::query_platform_table(storage, "agent_configs", None, 10_000)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r.get("name")?.as_str()?.to_string())))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let mut rows: Vec<(String, Value)> = Vec::new();
     for d in &deployments {
         let fr = flow_runs(storage, d, 200).await;
         let runs = runs_for(d, &fr, &recent);
         let rt = runtimes.get(&d.runtime);
+        let label = match d.kind.as_str() {
+            "agent" => agent_names.get(&d.target).cloned().unwrap_or_else(|| d.target.clone()),
+            _ => d.flow_ref.rsplit('/').next().unwrap_or(&d.target).to_string(),
+        };
         rows.push((
             d.runtime.clone(),
             json!({
                 "deployment": d,
+                "label": label,
                 "serving": serving_state(d, rt),
                 "callersGetWhenPaused": paused_status(d.paused_response.or(rt.and_then(|r| r.paused_response))),
                 "stats": stats_of(&runs),
@@ -1309,9 +1314,12 @@ pub async fn probe(storage: &dyn StorageBackend, id: &str) -> Result<Value, Stri
     if let Some((ns, name)) = d.flow_ref.split_once('/') {
         let ok = storage.workflows().get(ns, name).await.is_ok();
         checks.push(json!({ "check": "flow exists", "target": d.flow_ref, "ok": ok }));
-        let canvas_ok = crate::canvas::resolve_canvas(storage, ns, name).await.is_ok();
-        checks.push(json!({ "check": "canvas resolves", "target": d.canvas, "ok": canvas_ok }));
-        let placed = crate::canvas::placement_target(storage, ns, name, None).await;
+        let canvas = crate::canvas::deployment_canvas(storage, &d).await;
+        checks.push(json!({ "check": "canvas resolves", "target": d.canvas, "ok": canvas.is_ok() }));
+        let placed = match &canvas {
+            Ok((_, spec)) => crate::canvas::spec_target(storage, spec, None).await,
+            Err(_) => None,
+        };
         checks.push(json!({
             "check": "placement still matches",
             "ok": placed.as_ref().is_some_and(|(r, ..)| r.name == d.runtime),
@@ -1368,9 +1376,14 @@ pub fn host_metrics() -> Value {
     let data_dir = std::env::var("CLAWDFLOW_DATA_DIR").unwrap_or_else(|_| "/".to_string());
     let disk = disk_usage(&data_dir);
 
+    let (role, label) = host_role();
     json!({
         "scope": "shared-host",
         "host": std::env::var("HOSTNAME").unwrap_or_default(),
+        // What this FlowR is for, in words (the pod name says nothing): the
+        // console, the gateway, a runtime pool or one deployment's sandbox.
+        "role": role,
+        "label": label,
         "note": "CE runs every runtime inside this one process — these figures are shared by all of them.",
         // This process's own share (its cgroup): what it uses of what it may use.
         "memory": { "usedBytes": mem_used, "limitBytes": mem_limit },
@@ -1379,6 +1392,35 @@ pub fn host_metrics() -> Value {
         "cpu": { "coresUsed": cpu_cores_used, "limitCores": cpu_limit_cores },
         "disk": disk.map(|(total, free)| json!({ "path": data_dir, "totalBytes": total, "freeBytes": free, "usedBytes": total.saturating_sub(free) })),
     })
+}
+
+/// What this process serves, as `(role, label)`: `gateway` (the downstream
+/// credentials pool), `sandbox` (one deployment, `A3T_CANVAS`), `runtime` (a
+/// runtime pool's worker) or `console`.
+fn host_role() -> (&'static str, String) {
+    let pools = crate::engine_worker::worker_pools();
+    host_role_of(
+        &pools,
+        std::env::var("A3T_CANVAS").ok().as_deref(),
+        std::env::var("A3T_AGENT").ok().as_deref(),
+        crate::engine_remote_enabled(),
+    )
+}
+
+fn host_role_of(pools: &[String], canvas: Option<&str>, agent: Option<&str>, remote: bool) -> (&'static str, String) {
+    if pools.iter().any(|p| p == crate::router::GATEWAY_POOL) {
+        return ("gateway", "Gateway".into());
+    }
+    if let Some(c) = canvas.filter(|c| !c.is_empty()) {
+        return match agent.filter(|a| !a.is_empty()) {
+            Some(a) => ("sandbox", format!("Sandbox of agent {a}")),
+            None => ("sandbox", format!("Sandbox of {c}")),
+        };
+    }
+    if remote {
+        return ("runtime", format!("Runtime {}", pools.join(", ")));
+    }
+    ("console", "Console".into())
 }
 
 /// The node this runs on: its name (`NODE_NAME`, from the downward API, when
@@ -1665,7 +1707,16 @@ mod tests {
         assert_eq!(agent_of_session("agent-1:session-9"), Some("agent-1"));
         assert_eq!(agent_of_session("agent-1"), Some("agent-1"));
         assert_eq!(agent_of_session(""), None);
-        assert_eq!(agent_id_of("a3t/agent-1"), "agent-1");
+    }
+
+    #[test]
+    fn a_host_says_what_it_serves() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(host_role_of(&p(&["gateway"]), None, None, true), ("gateway", "Gateway".to_string()));
+        assert_eq!(host_role_of(&p(&["canvas/acme/cnv_acme_agt_1"]), Some("acme/cnv_acme_agt_1"), Some("agt-1"), true).1, "Sandbox of agent agt-1");
+        assert_eq!(host_role_of(&p(&["canvas/acme/c"]), Some("acme/c"), None, true).1, "Sandbox of acme/c");
+        assert_eq!(host_role_of(&p(&["gpu"]), None, None, true), ("runtime", "Runtime gpu".to_string()));
+        assert_eq!(host_role_of(&p(&["default"]), None, None, false), ("console", "Console".to_string()));
     }
 
     #[test]

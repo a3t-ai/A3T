@@ -108,7 +108,9 @@ export async function around(flowRef: string, agentRef = ''): Promise<Around> {
   const all: any[] = Array.isArray(d) ? d : (d?.triggers ?? []);
   const triggers = all.filter((t) => (t.targets ?? []).some((g: any) => (g.type === 'workflow' && `${g.namespace}/${g.name}` === flowRef) || (agent && (g.type === 'agent' || g.type === 'a3t_agent') && g.agent_id === agent)));
   const text = typeof fl.data === 'string' ? fl.data : JSON.stringify(fl.data ?? '');
-  const flowExists = fl.ok && !/not found|no such|does not exist/i.test(text);
+  // A missing flow is a tool error (isError → ok: false). Matching words in the
+  // flow's text took a flow that merely mentions "no such" for a missing one.
+  const flowExists = fl.ok;
   const calls = flowExists ? [...new Set([...text.matchAll(/call:\s*["']?([\w:.\-]+)/g)].map((m) => m[1]))] : [];
   let live: any = null;
   if (ops.ok) {

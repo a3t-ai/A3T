@@ -399,6 +399,8 @@
 
   /// Delete an agent, its endpoint and its own canvas. An error, or null.
   async function removeAgent(a: any): Promise<string | null> {
+    // Its own canvas (the one whose agentRef is it), read while the agent still exists.
+    const own = (await canvasApi.agent(a.id)).data?.canvas ?? null;
     const res = await execFlow('flow_a3t_agents-delete', 'a3t', { id: a.id, org_id: 'org-default' });
     if (!res.ok) return res.error ?? 'It was not deleted.';
     // Its lineage and shares go with it.
@@ -412,10 +414,8 @@
     const trig = list.find((t) => t?.name === chatTrigger(a.id)) ?? list.find((t) => t?.config?.path === ep);
     const left: string[] = [];
     if (trig?.id) { const r = await mcpCall('delete_trigger', { id: trig.id }); if (!r.ok) left.push(`its endpoint ${ep}`); }
-    // Its own canvas (made for it, bound by agentRef) — never a shared profile.
-    const own = canvases.find((c) => c.config?.agentRef === `a3t/${a.id}`);
-    if (own) { const r = await canvasApi.remove(own.namespace ?? 'a3t', own.name); if (!r.ok) left.push(`its canvas ${own.name}`); }
-    await Promise.all([loadAgents(), loadTriggerOptions(), loadCanvases()]);
+    if (own) { const r = await canvasApi.remove(own.namespace, own.name); if (!r.ok) left.push(`its canvas ${own.name}`); }
+    await Promise.all([loadAgents(), loadTriggerOptions()]);
     return left.length ? `Deleted, but ${left.join(' and ')} could not be removed.` : null;
   }
 
@@ -461,7 +461,7 @@
     const r = await agentTool('agent_a3t_agents', 'tool_a3t_agent_create', {
       org_id: 'org-default', user_id: $currentUser?.id ?? '',
       id, name, project, from: { kind: 'agent', id: agent.id, version: agent.template_version }, mode: makeKind,
-      values: { ep_path: epPath, canvasRef: null, clonedFrom: makeKind === 'clone' ? agent.id : null, forkedFrom: makeKind === 'fork' ? agent.id : null, inheritedFrom: makeKind === 'inherit' ? agent.id : null, fromName: agent.name },
+      values: { ep_path: epPath, clonedFrom: makeKind === 'clone' ? agent.id : null, forkedFrom: makeKind === 'fork' ? agent.id : null, inheritedFrom: makeKind === 'inherit' ? agent.id : null, fromName: agent.name },
     });
     if (!r.ok) return r.error ?? 'It was not made.';
     const target = src.target || 'a3t/tmpl_a3t_agent';
@@ -658,102 +658,19 @@
     else { saveBindMsg = res.error ?? 'Save failed'; }
   }
 
-  // ── Agent → Canvas (deploy): pick a profile preset, clone it bound to this
-  //    agent (two-way refs), review/edit in the designer, deploy. ──────────────
-  let canvases = $state<any[]>([]);
-  let canvasBusy = $state('');
-  let canvasMsg = $state('');
-  let pickedPreset = $state('');
-
-  let presets = $derived(canvases.filter((c) => !(c.config?.flowRef)));
-  let boundCanvas = $derived.by(() => {
-    if (!agent) return null;
-    const ref = parseJson(agent.variables)?.canvasRef;
-    const byRef = ref ? canvases.find((c) => `${c.namespace ?? 'a3t'}/${c.name}` === ref || c.name === String(ref).split('/').pop()) : null;
-    return byRef ?? canvases.find((c) => c.config?.agentRef === `a3t/${agent.id}`) ?? null;
-  });
-
-  async function loadCanvases() {
-    const res = await canvasApi.list();
-    canvases = (Array.isArray(res.data) ? res.data : (res.data?.resources ?? [])).map((r: any) => ({ name: r.name, namespace: r.namespace, config: r.config ?? {} }));
-  }
-
-  function agentTargetFlow(): string {
-    return bindings.target || parseJson(agent?.variables)?.target || 'a3t/tmpl_a3t_agent';
-  }
-
-  function openAgentCanvas(id: string) {
+  function openAgentDeploy(id: string) {
     selectAgent(id);
     goTab('versions');
-    pickedPreset = ''; canvasMsg = '';
-    loadCanvases();
   }
 
-  // Edit = clone the chosen preset into a canvas bound to this agent (agentRef),
-  // and write canvasRef back on the agent (two-way). Stays in the Canvas tab.
-  async function cloneCanvasForAgent(presetName: string) {
-    if (!agent) return;
-    const preset = canvases.find((c) => c.name === presetName);
-    if (!preset) return;
-    canvasBusy = 'cloning'; canvasMsg = '';
-    const cname = `${agent.name}-canvas`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const cfg = {
-      // `canvases` is $state: clone the plain value, not the proxy (DataCloneError).
-      ...structuredClone($state.snapshot(preset.config)),
-      flowRef: agentTargetFlow(),
-      agentRef: `a3t/${agent.id}`,
-      description: `${agent.name} — from ${preset.name.replace('preset-', '')}`,
-    };
-    // The agent's own canvas lives in the agent's project (where its owner may
-    // write), not in the template's.
-    const ns = agent.namespace || 'a3t';
-    const exists = canvases.some((c) => c.name === cname && (c.namespace ?? 'a3t') === ns);
-    const res = exists ? await canvasApi.update(ns, cname, cfg) : await canvasApi.create(ns, cname, cfg);
-    if (!res.ok) { canvasBusy = ''; canvasMsg = res.error || 'clone failed'; return; }
-    await setAgentCanvasRef(`${ns}/${cname}`);
-    await loadCanvases();
-    canvasBusy = '';
-  }
-
-  async function setAgentCanvasRef(ref: string) {
-    if (!agent) return;
-    const rb = parseJson(agent.resource_bindings) || {};
-    const vars = parseJson(agent.variables) || {};
-    if (ref) vars.canvasRef = ref; else delete vars.canvasRef;
-    await execFlow('flow_a3t_agents-update', 'a3t', {
-      id: agent.id, org_id: 'org-default', user_id: $currentUser?.id ?? '', timestamp: new Date().toISOString(),
-      data: {
-        name: agent.name, template_id: agent.template_id, template_version: agent.template_version,
-        mode: agent.mode, namespace: agent.namespace, status: agent.status,
-        resource_bindings: JSON.stringify(rb), variables: JSON.stringify(vars),
-      },
-    });
-    await loadAgents();
-  }
-
-  /// Deploy in one click: with its own canvas, made from the chosen profile the
-  /// first time. Placement and scaling are refined in the Canvas designer.
+  /// Bumped when its deployment changes: every tab reloads what it reads.
   let deployRev = $state(0);
   /// What every tab reads about it, loaded once per agent (and after a deploy change).
   const live = $derived(agent && !creatingNew ? liveFor(agent, templates, deployRev) : null);
-  async function deployAgent() {
-    canvasMsg = '';
-    if (!boundCanvas) {
-      if (!pickedPreset) { canvasMsg = 'Choose how it should run.'; return; }
-      await cloneCanvasForAgent(pickedPreset);
-      if (!boundCanvas) { canvasMsg ||= 'Its canvas was not made.'; return; }
-    }
-    canvasBusy = 'deploying';
-    const res = await canvasApi.deployResource(boundCanvas.namespace ?? 'a3t', boundCanvas.name);
-    canvasBusy = '';
-    if (res.ok && res.data?.deployed) deployRev++;
-    else canvasMsg = res.data?.error || res.error || 'It was not deployed.';
-  }
 
   onMount(async () => {
     loadAgents();
     loadRegistry();
-    loadCanvases();
     const panel = getActivePanel();
     // New opens its form at once; the templates fill its picker when they arrive.
     if (panel?.props?.createFromTemplate || panel?.props?.create) newAgentPanel();
@@ -926,28 +843,7 @@
               <AgentMetrics id={agent.id} />
             {:else if propNode === 'versions'}
               <AgentReleases {agent} {templates} {allAgents} live={live!} canEdit={writable} bind:branchForm
-                onopen={selectAgent} onmade={async (id) => { await loadAgents(); selectAgent(id); }} onchanged={() => deployRev++}>
-                {#snippet notDeployed()}
-                  {#if boundCanvas}
-                    <div class="dep-row">
-                      <button class="btn2 primary" disabled={!!canvasBusy} onclick={deployAgent}>{canvasBusy === 'deploying' ? 'Deploying…' : 'Deploy'}</button>
-                      <span class="dim">with <span class="mono">{boundCanvas.name}</span></span>
-                      <button class="link" onclick={() => navigateTo('canvas', 'Canvas', { editCanvas: boundCanvas.name })}>Change how it runs →</button>
-                    </div>
-                  {:else if presets.length}
-                    <div class="dep-row">
-                      <select class="dep-pick" bind:value={pickedPreset} aria-label="How it should run">
-                        <option value="">— how should it run? —</option>
-                        {#each presets as pr (pr.name)}<option value={pr.name}>{pr.name.replace('preset-', '')}{pr.config.description ? ` — ${pr.config.description}` : ''}</option>{/each}
-                      </select>
-                      <button class="btn2 primary" disabled={!pickedPreset || !!canvasBusy} onclick={deployAgent}>{canvasBusy === 'cloning' ? 'Preparing…' : canvasBusy === 'deploying' ? 'Deploying…' : 'Deploy'}</button>
-                    </div>
-                  {:else}
-                    <p class="dim">No deployment profiles yet — an admin adds them on the Canvas page.</p>
-                  {/if}
-                  {#if canvasMsg}<p class="err">{canvasMsg}</p>{/if}
-                {/snippet}
-              </AgentReleases>
+                onopen={selectAgent} onmade={async (id) => { await loadAgents(); selectAgent(id); }} onchanged={() => deployRev++} ongo={goTab} />
             {:else if propNode === 'settings'}
               <AgentSettings {agent} {templates} {allAgents} live={live!} canEdit={writable} bind:bindings dirty={bindDirty} saving={savingBind} saveError={saveErr}
                 onsave={saveBindings} ondiscard={discardBindings} ongo={goTab} onopen={selectAgent}
@@ -1009,9 +905,9 @@
           tags={[a.mode, a.status]}
           meta="v{a.template_version}"
           project={a.project}
-          actionLabel="Deploy to Canvas"
+          actionLabel="Deploy"
           onclick={() => selectAgent(a.id)}
-          onaction={() => openAgentCanvas(a.id)}
+          onaction={() => openAgentDeploy(a.id)}
           ondelete={() => deleteTarget = { id: a.id, name: a.name }}
         />
       {/each}
@@ -1065,8 +961,6 @@
   .cf-call b { color: var(--text-1); font-weight: 600; }
   .cf-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cf-prompt { width: 100%; font: 13px/1.5 var(--font-sans); resize: vertical; }
-  .dep-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; font-size: 13px; color: var(--text-2); }
-  .dep-pick { flex: 1 1 260px; width: auto; }
   .mono { font-family: var(--font-mono); }
 
   /* Panel forms */

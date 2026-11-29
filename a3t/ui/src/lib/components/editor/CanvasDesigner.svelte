@@ -15,7 +15,7 @@
   import { getProject } from '$lib/stores/context.svelte.ts';
   import { openInStudio, navigateTo } from '$lib/stores/panels.svelte.ts';
   import { trackActiveItem } from '$lib/stores/activeItem.svelte.ts';
-  import { canvasApi, mcpCall, opsApi } from '$lib/services/api';
+  import { canvasApi, execFlow, mcpCall, opsApi, type AgentDeployView } from '$lib/services/api';
   import { untrack } from 'svelte';
   import * as YAML from 'yaml';
   import { fullSpec, specYaml, selectorText, textSelector, verdicts, placedOn, problems as problemsOf, around, servingLabel, triggerLabel,
@@ -49,6 +49,13 @@
   const dirty = $derived(JSON.stringify(spec) !== saved);
 
   let flows = $state<string[]>([]);
+  /// Agents it can deploy instead of a flow: `{ id, name, project, target }`.
+  let agents = $state<{ id: string; name: string; project: string; target: string }[]>([]);
+  /// What it deploys: a flow, or an agent (its own canvas, saved through /canvas/agents).
+  const agentId = $derived(spec.agentRef ? spec.agentRef.split('/').pop() ?? '' : '');
+  /// The agent's deployment as FlowR sees it — for its memory space.
+  let agentView = $state<AgentDeployView | null>(null);
+  $effect(() => { const id = agentId; untrack(() => { agentView = null; if (id) void canvasApi.agent(id).then((r) => { if (r.ok && agentId === id) agentView = r.data ?? null; }); }); });
   let runtimes = $state<any[]>([]);
   let resources = $state<{ ref: string; type: string }[]>([]);
   let ctx = $state<Around>({ flowExists: null, triggers: [], calls: [], live: null });
@@ -77,6 +84,13 @@
       for (const w of (f.data?.workflows ?? (Array.isArray(f.data) ? f.data : []))) seen.add(`${w.namespace ?? ns}/${w.name}`);
     }
     flows = [...seen].sort();
+    const ag = await execFlow('flow_a3t_agents-list', 'a3t', { org_id: 'org-default' });
+    const rowsA: any[] = ag.ok ? (Array.isArray(ag.data) ? ag.data : (ag.data?.rows ?? ag.data?.output ?? [])) : [];
+    agents = rowsA.filter((r) => r?.id).map((r) => {
+      let v: any = {}; try { v = typeof r.variables === 'string' ? JSON.parse(r.variables) : (r.variables ?? {}); } catch { v = {}; }
+      const t = String(v?.target ?? '').trim();
+      return { id: r.id, name: r.name ?? r.id, project: r.namespace || 'default', target: !t ? 'a3t/tmpl_a3t_agent' : t.includes('/') ? t : `a3t/${t}` };
+    }).sort((a, b) => a.name.localeCompare(b.name));
     created = null;
     name = canvas?.name ?? ''; namespace = canvas?.namespace ?? (getProject() || 'default');
     spec = fullSpec(canvas?.config ?? {});
@@ -94,7 +108,8 @@
   const resourceKnown = (ref: string) => resources.some((r) => r.ref === ref);
 
   const steps = $derived.by((): WizardStep[] => [
-    { id: 'details', icon: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="M5 6h6M5 9h4"/>', label: 'Details', hint: 'The canvas, the flow it deploys, and how it stands', ok: !!name.trim() && !!spec.flowRef && ctx.flowExists !== false, need: !name.trim() ? 'Name the canvas.' : 'Pick a flow that exists.' },
+    { id: 'details', icon: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="M5 6h6M5 9h4"/>', label: 'Details', hint: 'The canvas, the flow or agent it deploys, and how it stands',
+      ok: agentId ? true : !!name.trim() && !!spec.flowRef && ctx.flowExists !== false, need: !name.trim() ? 'Name the canvas.' : 'Pick a flow that exists.' },
     { id: 'placement', icon: '<rect x="1" y="3" width="14" height="10" rx="1.5"/><path d="M1 7h14"/>', label: 'Placement', hint: 'Where it loads: a shared runtime pool or its own sandbox, and which runtime takes it', ok: !runtimes.length || !!placed, need: 'No runtime takes it yet.' },
     { id: 'lifecycle', icon: '<path d="M13.5 8A5.5 5.5 0 113 4.5"/><path d="M3 1.5v3h3"/>', label: 'Lifecycle', hint: 'How it runs: state, session, scaling and restarts', ok: spec.lifecycle.scaling.max >= spec.lifecycle.scaling.min, need: 'Scaling max must be at least min.' },
     { id: 'deps', icon: '<circle cx="4" cy="4" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="8" cy="12" r="2"/><path d="M5.5 5.5L7 10.5M10.5 5.5L9 10.5"/>', label: 'Dependencies', hint: 'What feeds it, what it calls, what it depends on — and what happens when one is down', optional: true },
@@ -119,7 +134,8 @@
 
   // The chat's context: this canvas, the step on screen, its spec as edited.
   let specRev = $state(0);
-  if (!embedded) trackActiveItem(() => open ? {
+  // Embedded, the host pane (the agent, the chat) is the item in context.
+  trackActiveItem(() => open && !embedded ? {
     kind: 'canvas', namespace, name: name || 'new canvas', id: cur ? undefined : '(new)',
     section: step, text: JSON.stringify(spec, null, 2), rev: specRev,
     applyEdit: readonly ? undefined : (t: string) => applyYaml(t),
@@ -136,7 +152,8 @@
 
   // ── Save ──
   async function save(stay = false): Promise<boolean> {
-    if (!name.trim()) { msg = 'Name the canvas.'; step = 'details'; return false; }
+    // An agent's canvas is named after the agent, by FlowR.
+    if (!name.trim() && !agentId) { msg = 'Name the canvas.'; step = 'details'; return false; }
     const blocking = problems.filter((p) => !/No runtime takes it/.test(p));
     if (blocking.length) { msg = blocking[0]; return false; }
     saving = true; msg = '';
@@ -144,6 +161,15 @@
     let ok = false;
     if (onsavespec) {
       const r = await onsavespec(body); ok = r.ok; if (!ok) msg = r.error || 'Not saved.';
+    } else if (agentId) {
+      // The agent's own canvas: FlowR binds it to the agent and its turn flow.
+      const r = await canvasApi.putAgent(agentId, { spec: body });
+      ok = r.ok && !!r.data?.canvas; if (!ok) msg = r.error || 'Not saved.';
+      if (ok && r.data?.canvas) {
+        agentView = r.data;
+        name = r.data.canvas.name; namespace = r.data.canvas.namespace;
+        if (!cur) created = { name, namespace, config: r.data.canvas.spec };
+      }
     } else {
       const res = cur ? await canvasApi.update(namespace, name.trim(), body) : await canvasApi.create(namespace, name.trim(), body);
       ok = res.ok; if (!ok) msg = res.error || `Not saved (HTTP ${res.status}).`;
@@ -164,7 +190,7 @@
     const [ns, nm] = spec.flowRef.split('/');
     if (!ns || !nm) { deployMsg = 'Pick the flow first.'; return; }
     deploying = true;
-    const res = spec.agentRef ? await canvasApi.deployResource(namespace, name) : await canvasApi.deploy(ns, nm);
+    const res = agentId ? await canvasApi.deployAgent(agentId) : await canvasApi.deploy(ns, nm);
     deploying = false;
     if (res.ok && res.data?.deployed !== false) {
       deployMsg = res.data?.edition === 'ee' ? `Deployed: ${res.data?.placedRuntime ? `on ${res.data.placedRuntime}` : 'sandbox created'}.` : `Placed on ${res.data?.placedRuntime ?? placed?.name ?? 'its runtime'}.`;
@@ -191,24 +217,40 @@
   <div class="card">
     <div class="card-head"><h3>1 · Canvas</h3><span>its name, the project it belongs to, what it is for</span></div>
     <div class="fields">
-      <label class="fld">Name<input bind:value={name} placeholder="orders-canvas" readonly={!!cur} /></label>
-      <label class="fld">Project<input bind:value={namespace} readonly={!!cur} /></label>
+      <label class="fld">Name<input bind:value={name} placeholder={agentId ? 'named after the agent' : 'orders-canvas'} readonly={!!cur || !!agentId} /></label>
+      <label class="fld">Project<input value={agentId && !cur ? spec.agentRef.split('/')[0] : namespace} oninput={(e) => (namespace = e.currentTarget.value)} readonly={!!cur || !!agentId} /></label>
       <label class="fld full">Description<input bind:value={spec.description} placeholder="What it deploys and why, e.g. refunds, kept warm for the shop" /></label>
     </div>
   </div>
   <div class="card">
-    <div class="card-head"><h3>2 · The flow it deploys</h3><span>one canvas, one flow</span></div>
-    <div class="fields">
-      <label class="fld full">Flow
-        <select bind:value={spec.flowRef}>
-          <option value="">— pick the flow —</option>
-          {#if spec.flowRef && !flows.includes(spec.flowRef)}<option value={spec.flowRef}>{spec.flowRef}</option>{/if}
-          {#each flows as f (f)}<option value={f}>{f}</option>{/each}
-        </select></label>
-    </div>
+    <div class="card-head"><h3>2 · What it deploys</h3><span>one canvas, one flow — or one agent</span></div>
+    {#if !cur && !embedded}
+      <div class="seg src" role="tablist">
+        <button role="tab" class:on={!spec.agentRef} aria-selected={!spec.agentRef} onclick={() => { spec.agentRef = ''; spec.flowRef = ''; }}>A flow</button>
+        <button role="tab" class:on={!!spec.agentRef} aria-selected={!!spec.agentRef} disabled={!agents.length} title={agents.length ? '' : 'No agents to deploy'} onclick={() => { const a = agents[0]; if (a) { spec.agentRef = `${a.project}/${a.id}`; spec.flowRef = a.target; } }}>An agent</button>
+      </div>
+    {/if}
+    {#if spec.agentRef}
+      <div class="fields">
+        <label class="fld full">Agent
+          <select value={spec.agentRef} disabled={!!cur || embedded} onchange={(e) => { const a = agents.find((x) => `${x.project}/${x.id}` === e.currentTarget.value); if (a) { spec.agentRef = `${a.project}/${a.id}`; spec.flowRef = a.target; } }}>
+            {#if !agents.some((a) => `${a.project}/${a.id}` === spec.agentRef)}<option value={spec.agentRef}>{agentId}</option>{/if}
+            {#each agents as a (a.id)}<option value={`${a.project}/${a.id}`}>{a.name} · {a.project}</option>{/each}
+          </select></label>
+      </div>
+      <p class="dim">Its canvas is its deployment: every instance runs its turn flow <span class="mono">{spec.flowRef || '—'}</span> as this agent, on one shared memory. {cur ? '' : 'It is named after the agent.'}</p>
+    {:else}
+      <div class="fields">
+        <label class="fld full">Flow
+          <select bind:value={spec.flowRef}>
+            <option value="">— pick the flow —</option>
+            {#if spec.flowRef && !flows.includes(spec.flowRef)}<option value={spec.flowRef}>{spec.flowRef}</option>{/if}
+            {#each flows as f (f)}<option value={f}>{f}</option>{/each}
+          </select></label>
+      </div>
+    {/if}
     {#if spec.flowRef && ctx.flowExists === false}<div class="note bad">The flow <span class="mono">{spec.flowRef}</span> does not exist (any more). Pick the one it should deploy.</div>
-    {:else if spec.flowRef}<div class="acts"><button class="link" onclick={() => openInStudio('flow', spec.flowRef.split('/')[0], spec.flowRef.split('/').slice(1).join('/'))}>Open the flow in Studio →</button>
-      {#if spec.agentRef}<span class="dim">for agent <span class="mono">{spec.agentRef}</span></span>{/if}</div>{/if}
+    {:else if spec.flowRef && !spec.agentRef}<div class="acts"><button class="link" onclick={() => openInStudio('flow', spec.flowRef.split('/')[0], spec.flowRef.split('/').slice(1).join('/'))}>Open the flow in Studio →</button></div>{/if}
   </div>
 {/snippet}
 
@@ -302,6 +344,17 @@
       <label class="fld">At most<input type="number" min="0" bind:value={spec.lifecycle.restart.maxRetries} /></label>
     </div>
   </div>
+  {#if agentId}
+    <div class="card">
+      <div class="card-head"><h3>4 · Shared memory</h3><span>one memory for every instance</span></div>
+      <ul class="rows">
+        <li><span class="lbl">Space</span>
+          <span class="val mono">{agentView ? (agentView.memory.namespace ?? (agentView.memory.source === 'off' ? 'none (ephemeral)' : 'set by its turn flow')) : '…'}</span><span></span>
+          {#if agentView?.memory.resource}<span class="sub">on {agentView.memory.resource}{agentView.memory.own ? '' : ' — named by its turn flow'}</span>{/if}</li>
+      </ul>
+      <p class="dim">However many instances run, they read and write this one space: scaling adds instances, never memories. Ephemeral or persistent sessions (above) are per conversation.</p>
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet deps()}
@@ -360,7 +413,8 @@
   <div class="card">
     <div class="card-head"><h3>1 · Deploy</h3><span>{dirty || !cur ? 'it is saved first' : 'what it will do'}</span></div>
     <ul class="rows">
-      <li><span class="lbl">Flow</span><span class="val mono">{spec.flowRef || '—'}</span><span></span></li>
+      {#if agentId}<li><span class="lbl">Agent</span><span class="val mono">{agentId}</span><span></span><span class="sub">runs {spec.flowRef}; memory {agentView?.memory.namespace ?? '—'}, shared by every instance</span></li>
+      {:else}<li><span class="lbl">Flow</span><span class="val mono">{spec.flowRef || '—'}</span><span></span></li>{/if}
       <li><span class="lbl">On</span><span class="val">{placed ? placed.name : 'no runtime takes it'} · {spec.placement.mode === 'isolated' ? 'its own sandbox' : 'shared pool'}</span><span></span></li>
       <li><span class="lbl">As</span><span class="val">{howRuns}</span><span></span></li>
     </ul>
@@ -394,7 +448,7 @@
   <!-- The chat pane: every section, one under another; saved through the caller. -->
   <div class="cd-embedded">
     <div class="cd-embar">
-      <span class="dim">{readonly ? (readonlyNote || 'Shared preset — view only. Copy it to make your own.') : spec.flowRef ? `Deploys ${spec.flowRef}` : 'Your copy — not bound to a flow yet'}</span>
+      <span class="dim">{readonly ? (readonlyNote || 'Shared preset — view only. Copy it to make your own.') : agentId ? `Deploys agent ${agentId}` : spec.flowRef ? `Deploys ${spec.flowRef}` : 'Your copy — not bound to a flow yet'}</span>
       {#if !readonly && onsavespec}<button class="btn2 primary" onclick={() => save(true)} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>{/if}
     </div>
     <div class="cd-embody"><fieldset disabled={readonly}><section class="agt">
@@ -406,7 +460,7 @@
 <SlidePanel {open} {onclose} onsave={readonly ? undefined : () => save()}
   onopenineditor={cur ? () => openInStudio('canvas', cur.namespace ?? namespace, cur.name) : undefined}>
   <div class="panel-layout">
-    <PropertiesTree icon="CV" color="#3a6ea5" name={name || 'New canvas'} meta={`${spec.flowRef || 'no flow'} · ${namespace}`} nodes={[]}
+    <PropertiesTree icon="CV" color="#3a6ea5" name={name || (agentId ? `Canvas of ${agentId}` : 'New canvas')} meta={`${agentId ? `agent ${agentId}` : spec.flowRef || 'no flow'} · ${namespace}`} nodes={[]}
       {steps} wizard={!cur && !readonly} activeNode={step} onselect={(id) => (step = id)} />
     <div class="panel-col">
       <div class="panel-content"><div class="pf">

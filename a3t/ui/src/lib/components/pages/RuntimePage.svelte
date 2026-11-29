@@ -29,9 +29,11 @@
     canvas: string; runtime: string; namespace: string; mode: string; state: 'active' | 'paused';
     pausedBy?: string; pausedAt?: string; pauseReason?: string; deployedBy: string; deployedAt: string;
   }
-  interface Row { deployment: Deployment; serving: string; callersGetWhenPaused: number; stats: Stats }
+  /** `label`: what people call it (an agent's name, a flow's). */
+  interface Row { deployment: Deployment; label?: string; serving: string; callersGetWhenPaused: number; stats: Stats }
   interface Host {
-    host: string; note: string;
+    /** The pod name; `label` says what it serves (Console, Gateway, Runtime …, Sandbox of …). */
+    host: string; label?: string; role?: string; note: string;
     memory: { usedBytes?: number; limitBytes?: number };
     node?: { name?: string; memTotalBytes?: number | null; memAvailableBytes?: number | null; cpus?: number | null; load1?: number | null };
     seenAt?: string;
@@ -232,8 +234,8 @@
       { id: 'runs', label: 'Runs', icon: I.runs, hint: 'Its latest runs — open one in Executions' },
       { id: 'controls', label: 'Controls', icon: I.controls, hint: 'Pause, resume, restart, undeploy or terminate it' },
     ]);
-  const title = $derived(view === 'host' ? key : view === 'runtime' ? (rt?.runtime.name ?? key) : (row?.deployment.target ?? key));
-  const meta = $derived(view === 'host' ? 'host · shared by every runtime on it'
+  const title = $derived(view === 'host' ? (host?.label ?? key) : view === 'runtime' ? (rt?.runtime.name ?? key) : (row?.label || row?.deployment.target || key));
+  const meta = $derived(view === 'host' ? `FlowR process · pod ${key}`
     : view === 'runtime' ? (rt ? `runtime · ${rt.state}${rt.runtime.namespace ? ` · ${rt.runtime.namespace}` : ''}` : 'runtime')
     : row ? `${row.deployment.kind} · ${SERVING[row.serving]?.label.toLowerCase() ?? row.serving} · on ${row.deployment.runtime}` : 'deployment');
 </script>
@@ -381,8 +383,8 @@
                   <ul class="rows wide">
                     {#each rt.deployments as r (r.deployment.id)}
                       {@const sv = SERVING[r.serving] ?? SERVING.serving}
-                      <li><span class="lbl"><span class="dot {sv.dot}"></span> <span class="mono">{r.deployment.target}</span></span>
-                        <span class="val">{r.deployment.kind} · {sv.label} · {r.stats.runsLastHour} runs/h · {r.stats.inFlight} in flight</span>
+                      <li><span class="lbl"><span class="dot {sv.dot}"></span> {r.label || r.deployment.target}</span>
+                        <span class="val">{r.deployment.kind}{r.deployment.kind === 'agent' ? ` ${r.deployment.target}` : ''} · {sv.label} · {r.stats.runsLastHour} runs/h · {r.stats.inFlight} in flight</span>
                         <button class="btn2" onclick={() => open(`dep:${r.deployment.id}`)}>Open</button></li>
                     {/each}
                   </ul>
@@ -457,7 +459,7 @@
                     <li><span class="lbl">Runtime</span><span class="val mono">{d.runtime}</span><button class="btn2" onclick={() => open(`rt:${d.runtime}`)}>Open</button></li>
                     <li><span class="lbl">Mode</span><span class="val">{d.mode}</span><span></span></li>
                     <li><span class="lbl">Canvas</span><span class="val mono">{d.canvas || 'the default canvas'}</span>{#if d.canvas}<button class="btn2" onclick={() => editCanvas(d)}>Open</button>{:else}<span></span>{/if}</li>
-                    {#if d.kind === 'agent'}<li><span class="lbl">Runs flow</span><span class="val mono">{d.flowRef}</span><span></span></li>{/if}
+                    {#if d.kind === 'agent'}<li><span class="lbl">Agent</span><span class="val"><span class="mono">{d.target}</span> · runs <span class="mono">{d.flowRef}</span></span><button class="btn2" onclick={() => navigateToDetail('agents', 'Agents', d.target)}>Open</button></li>{/if}
                     <li><span class="lbl">Deployed</span><span class="val">{ago(d.deployedAt)}{d.deployedBy ? ` by ${personName(d.deployedBy)}` : ''}</span><span></span></li>
                     <li><span class="lbl">Refused</span><span class="val">{row.stats.refused} request{row.stats.refused === 1 ? '' : 's'} refused by policy or pause</span><span></span></li>
                   </ul>

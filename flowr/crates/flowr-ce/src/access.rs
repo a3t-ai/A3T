@@ -1148,7 +1148,7 @@ pub async fn gate_ce_tool(storage: &Arc<dyn StorageBackend>, principal: &Princip
         }
         // The agent goes in `project`; a call that names none is refused by the tool.
         "create_agent" if !arg(args, "project").is_empty() => Some((arg(args, "project").to_string(), NsAccess::Write)),
-        "get_agent" | "delete_agent" | "send_message" => {
+        "get_agent" | "delete_agent" | "send_message" | "deploy_agent" => {
             let id = arg(args, "agent_id");
             let row = crate::handlers::call_lancedb::query_platform_table(
                 storage.as_ref(), "agent_configs",

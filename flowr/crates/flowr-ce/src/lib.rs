@@ -336,10 +336,16 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
         .unwrap_or_else(|| crate::agent_space::ORG_ADB.to_string());
     let topic = canvas_topic(&ns, &name);
     let id = format!("runtime-{ns}-{name}");
+    // An agent's deployment (`A3T_AGENT`): each message is a turn of that agent,
+    // not an agentless run of its turn flow (which would answer as the assistant).
+    let target = match std::env::var("A3T_AGENT").ok().filter(|a| !a.is_empty()) {
+        Some(agent_id) => TriggerTarget::A3tAgent { agent_id, message: None, conversation: None },
+        None => TriggerTarget::Workflow { namespace: fns.to_string(), name: fname.to_string(), input_mapping: None },
+    };
     let manager = flowr_ce_agents::trigger_manager();
     if let Some(t) = manager.get(&id).await {
         let same = matches!(&t.config, TriggerConfig::AdbTopic { resource: r, topic: tp, .. } if *r == resource && *tp == topic)
-            && matches!(t.targets.as_slice(), [TriggerTarget::Workflow { namespace, name, .. }] if namespace == fns && name == fname);
+            && t.targets.len() == 1 && same_target(&t.targets[0], &target);
         if same {
             info!(trigger = %id, topic = %topic, flow = %flow, "runtime: canvas trigger restored");
             return;
@@ -352,10 +358,10 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
         name: format!("canvas {ns}/{name}"),
         namespace: ns.clone(),
         config: TriggerConfig::AdbTopic { resource, topic: topic.clone(), filter: None, message_template: None, subscription: None },
-        targets: vec![TriggerTarget::Workflow { namespace: fns.to_string(), name: fname.to_string(), input_mapping: None }],
+        targets: vec![target],
         enabled: true,
         status: Default::default(),
-        description: Some("Runs the deployed flow once per message on the canvas topic (a3t-controller runtime).".into()),
+        description: Some("Runs the deployed flow (or agent) once per message on the canvas topic (a3t-controller runtime).".into()),
         display_name: None,
     };
     match manager.create(trigger).await {
@@ -367,6 +373,16 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
             }
         }
         Err(e) => warn!(trigger = %id, error = %e, "runtime: canvas trigger not created"),
+    }
+}
+
+/// Whether two runtime-trigger targets deliver to the same place.
+fn same_target(a: &flowr_ce_agents::triggers::types::TriggerTarget, b: &flowr_ce_agents::triggers::types::TriggerTarget) -> bool {
+    use flowr_ce_agents::triggers::types::TriggerTarget as T;
+    match (a, b) {
+        (T::Workflow { namespace: n1, name: f1, .. }, T::Workflow { namespace: n2, name: f2, .. }) => n1 == n2 && f1 == f2,
+        (T::A3tAgent { agent_id: a1, .. }, T::A3tAgent { agent_id: a2, .. }) => a1 == a2,
+        _ => false,
     }
 }
 
@@ -2204,8 +2220,13 @@ pub(crate) async fn handle_agent_tool_call(
     // ── Target decisions for direct MCP callers ──
     // `flow:deploy` on the Runtime and `resource:create` for a new pool. There is
     // no approver on this path, so an Ask degrades to a denial.
-    if !pre_authorized && (name == "deploy_flow" || name == "create_runtime") {
-        let req = if name == "deploy_flow" {
+    if !pre_authorized && (name == "deploy_flow" || name == "deploy_agent" || name == "create_runtime") {
+        let req = if name == "deploy_agent" {
+            let id = args.get("agent_id").and_then(|v| v.as_str()).unwrap_or_default();
+            crate::canvas::agent_deploy_request(storage.as_ref(), principal, id, &args)
+                .await
+                .map(|(req, ..)| req)
+        } else if name == "deploy_flow" {
             let ns = args.get("namespace").and_then(|v| v.as_str()).unwrap_or("a3t");
             let flow = args.get("name").and_then(|v| v.as_str()).unwrap_or_default();
             let rt = args.get("runtime").and_then(|v| v.as_str());
@@ -2417,6 +2438,19 @@ pub(crate) async fn handle_agent_tool_call(
                 match crate::canvas::op_bind_canvas(storage.as_ref(), &ns_arg("a3t"), n, flow).await {
                     Ok(v) => CallToolResult::json(v),
                     Err(e) => CallToolResult::error(e),
+                },
+            );
+        }
+        "deploy_agent" => {
+            let Some(id) = args.get("agent_id").and_then(|v| v.as_str()).filter(|i| !i.is_empty()) else {
+                return Some(CallToolResult::error("agent_id is required".to_string()));
+            };
+            // Gated above (direct MCP) or in the agent loop (with an approver).
+            let body = json!({ "from": args.get("from"), "runtime": args.get("runtime") });
+            return Some(
+                match crate::canvas::op_deploy_agent(storage.as_ref(), principal.id(), id, &body).await {
+                    Ok(v) => CallToolResult::json(v),
+                    Err((_, e)) => CallToolResult::error(e.get("error").and_then(|v| v.as_str()).unwrap_or("not deployed").to_string()),
                 },
             );
         }
@@ -2971,6 +3005,18 @@ async fn run_worker(storage: Arc<dyn StorageBackend>) {
         if !engine_remote_enabled() {
             engine_remote::spawn_gateway(engine.clone());
             flowr_storage::engine::set_pool_router(router::route);
+            // The router reads the ledger (where each deployed agent and flow
+            // runs). Another console may deploy: follow its changes, as for triggers.
+            if std::env::var("FLOWR_REGISTRY_ADB").map(|u| !u.is_empty()).unwrap_or(false) {
+                let storage = storage.clone();
+                tokio::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+                    loop {
+                        tick.tick().await;
+                        ops::load(storage.as_ref()).await;
+                    }
+                });
+            }
         }
         install_inline_runner(storage.clone());
         return engine_worker::run(storage, engine, engine_worker::worker_pools()).await;
@@ -3088,7 +3134,7 @@ fn install_inline_runner(storage: Arc<dyn StorageBackend>) {
     flowr_mcp_core::tools::set_inline_runner(Arc::new(move |req: flowr_types::ExecutionRequest| {
         let storage = storage.clone();
         Box::pin(async move {
-            let pool = router::route(&req.namespace, &req.name);
+            let pool = router::route(&req.namespace, &req.name, &req.input);
             if !engine_worker::worker_pools().contains(&pool) {
                 return None;
             }
