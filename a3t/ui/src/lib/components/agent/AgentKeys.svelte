@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isInfosec } from '$lib/stores/auth';
   /// Keys — the tokens apps call this agent with. Every call to its data plane
   /// needs one (or a user's sign-in). A key reaches this agent only: POST /chat
   /// with a session of this agent, its stream and its webhook; it runs as the
@@ -13,6 +14,10 @@
   import { keepKey, peekKey, dropKey } from './keyOnce';
 
   let { agent, canEdit }: { agent: AgentRec; canEdit: boolean } = $props();
+  /// SuperAdmin and SecurityAdmin read and revoke every agent's keys; only the
+  /// project's writers make or rotate one (a key acts as its maker).
+  const infosec = isInfosec();
+  const canSee = $derived(canEdit || infosec);
 
   /// A key just made (with the agent, or here), until its owner has saved it.
   let fresh = $state<{ name: string; key: string } | null>(null);
@@ -27,8 +32,8 @@
 
   async function load(id: string) {
     keys = null; err = '';
-    // Its keys are for whoever may change it (the server refuses anyone else).
-    if (!canEdit) return;
+    // Its keys: whoever may change it, and InfoSec (the server refuses anyone else).
+    if (!canSee) return;
     const r = await agentSpaceApi.keys(id);
     if (agent.id !== id) return;
     if (r.ok) keys = r.data?.keys ?? []; else err = r.error ?? 'Its keys could not be read.';
@@ -98,9 +103,10 @@
         <select bind:value={days} aria-label="Expires after"><option value={30}>30 days</option><option value={90}>90 days</option><option value={180}>180 days</option><option value={365}>a year</option></select>
         <button class="btn2 primary" disabled={!!busy} onclick={make}>{busy === 'make' ? 'Making…' : 'New key'}</button>
       </div>
+    {:else if infosec}<p class="dim">You can see and revoke its keys. New keys and rotation are for those who can change project <b class="mono">{agent.namespace}</b>: a key runs as whoever made it.</p>
     {:else}<p class="dim">Its keys are shown to, and made by, those who can change project <b class="mono">{agent.namespace}</b>.</p>{/if}
     {#if err}<p class="err">{err}</p>{/if}
-    {#if !canEdit}
+    {#if !canSee}
     {:else if !keys}<p class="dim">…</p>
     {:else if live.length}
       <table class="tbl">
@@ -116,7 +122,7 @@
                 {#if confirm === k.id}
                   <button class="btn2 danger" disabled={!!busy} onclick={() => revoke(k)}>{busy === k.id ? 'Revoking…' : 'Revoke it'}</button>
                   <button class="link" onclick={() => (confirm = '')}>Cancel</button>
-                {:else if canEdit}<button class="btn2" disabled={!!busy} onclick={() => rotate(k)} title="A new key now; this one keeps working for 24 hours">{busy === `rot:${k.id}` ? 'Rotating…' : 'Rotate'}</button>
+                {:else if canSee}{#if canEdit}<button class="btn2" disabled={!!busy} onclick={() => rotate(k)} title="A new key now; this one keeps working for 24 hours">{busy === `rot:${k.id}` ? 'Rotating…' : 'Rotate'}</button>{/if}
                   <button class="btn2" onclick={() => (confirm = k.id)}>Revoke</button>{/if}
               </td>
             </tr>

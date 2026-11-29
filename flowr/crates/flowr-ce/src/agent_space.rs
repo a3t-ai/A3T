@@ -591,9 +591,19 @@ async fn key_owner(s: &dyn StorageBackend, principal: &Principal, id: &str) -> R
     Ok(row)
 }
 
+/// Reading and revoking keys: the project's writers, and platform InfoSec
+/// (SuperAdmin, SecurityAdmin), who look after every agent's keys. Making or
+/// rotating one stays with the project's writers: a key acts as its maker.
+async fn key_keeper(s: &dyn StorageBackend, principal: &Principal, id: &str) -> Result<Value, Response> {
+    if principal.roles().iter().any(|r| r == flowr_policy::roles::SUPER_ADMIN || r == flowr_policy::roles::SECURITY_ADMIN) {
+        return agent_row(s, id).await;
+    }
+    key_owner(s, principal, id).await
+}
+
 async fn list_keys(State(s): St, p: P, Path(id): Path<String>) -> Response {
     both(async {
-        key_owner(s.as_ref(), &who(p), &id).await?;
+        key_keeper(s.as_ref(), &who(p), &id).await?;
         let keys = crate::agent_keys::list(s.as_ref(), &id).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         ok(json!({ "agent_id": id, "keys": keys }))
     }.await)
@@ -719,7 +729,7 @@ async fn cancel_agent_runs(s: &dyn StorageBackend, agent: &str, by: &str, reason
 async fn revoke_key(State(s): St, p: P, Path((id, key_id)): Path<(String, String)>) -> Response {
     both(async {
         let principal = who(p);
-        let row = key_owner(s.as_ref(), &principal, &id).await?;
+        let row = key_keeper(s.as_ref(), &principal, &id).await?;
         match crate::agent_keys::revoke(s.as_ref(), &id, &key_id).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))? {
             true => {
                 flowr_policy::audit::event(&principal, "key:revoke", "AgentKey", &format!("{id}/{key_id}"),
