@@ -349,8 +349,8 @@
       <div class="card-head"><h3>4 · Shared memory</h3><span>one memory for every instance</span></div>
       <ul class="rows">
         <li><span class="lbl">Space</span>
-          <span class="val mono">{agentView ? (agentView.memory.own ? agentView.memory.namespace : 'its template’s memory') : '…'}</span><span></span>
-          <span class="sub">on {agentView?.memory.resource ?? 'the org’s ADB'}{agentView && !agentView.memory.own ? ` — no space of its own yet (${agentView.memory.defaultNamespace})` : ''}</span></li>
+          <span class="val mono">{agentView ? (agentView.memory.namespace ?? (agentView.memory.source === 'off' ? 'none (ephemeral)' : 'set by its turn flow')) : '…'}</span><span></span>
+          {#if agentView?.memory.resource}<span class="sub">on {agentView.memory.resource}{agentView.memory.own ? '' : ' — named by its turn flow'}</span>{/if}</li>
       </ul>
       <p class="dim">However many instances run, they read and write this one space: scaling adds instances, never memories. Ephemeral or persistent sessions (above) are per conversation.</p>
     </div>
@@ -413,7 +413,7 @@
   <div class="card">
     <div class="card-head"><h3>1 · Deploy</h3><span>{dirty || !cur ? 'it is saved first' : 'what it will do'}</span></div>
     <ul class="rows">
-      {#if agentId}<li><span class="lbl">Agent</span><span class="val mono">{agentId}</span><span></span><span class="sub">runs {spec.flowRef}; memory {agentView?.memory.own ? agentView.memory.namespace : 'its template’s'}, shared by every instance</span></li>
+      {#if agentId}<li><span class="lbl">Agent</span><span class="val mono">{agentId}</span><span></span><span class="sub">runs {spec.flowRef}; memory {agentView?.memory.namespace ?? '—'}, shared by every instance</span></li>
       {:else}<li><span class="lbl">Flow</span><span class="val mono">{spec.flowRef || '—'}</span><span></span></li>{/if}
       <li><span class="lbl">On</span><span class="val">{placed ? placed.name : 'no runtime takes it'} · {spec.placement.mode === 'isolated' ? 'its own sandbox' : 'shared pool'}</span><span></span></li>
       <li><span class="lbl">As</span><span class="val">{howRuns}</span><span></span></li>

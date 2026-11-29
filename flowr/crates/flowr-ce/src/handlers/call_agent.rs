@@ -1279,7 +1279,7 @@ impl TaskHandler for AgentHandler {
                                 "clone_canvas" => tool_value.as_ref()
                                     .and_then(|v| v.get("summary")).cloned()
                                     .map(|s| ("canvas-presets", json!({ "presets": [s], "cloned": true }))),
-                                "preview_placement" | "deploy_flow" => tool_value.as_ref()
+                                "preview_placement" | "deploy_flow" | "deploy_agent" => tool_value.as_ref()
                                     .filter(|v| v.get("placedRuntime").is_some())
                                     .cloned()
                                     .map(|v| ("canvas-placement", v)),
@@ -2217,15 +2217,19 @@ async fn call_mcp_tool(
     // It happens HERE, not inside the tool, because this is the layer that knows
     // the session: an owner deploying to prod gets the approval card rather than
     // a flat refusal, which is the whole point of deploying from a conversation.
-    if tool_name == "deploy_flow" {
-        let flow_ns = arguments.get("namespace").and_then(|v| v.as_str()).unwrap_or("a3t");
-        let flow_name = arguments.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+    if tool_name == "deploy_flow" || tool_name == "deploy_agent" {
         // Authorize against the runtime the user CHOSE, if they chose one — the
         // decision must be about the placement that will actually happen.
         let chosen = arguments.get("runtime").and_then(|v| v.as_str());
-        if let Some((req, rt, eff_ns, mode)) = crate::canvas::deploy_request(
-            storage.as_ref(), caller, flow_ns, flow_name, chosen, arguments,
-        ).await
+        let target = if tool_name == "deploy_agent" {
+            let id = arguments.get("agent_id").and_then(|v| v.as_str()).unwrap_or_default();
+            crate::canvas::agent_deploy_request(storage.as_ref(), caller, id, arguments).await
+        } else {
+            let flow_ns = arguments.get("namespace").and_then(|v| v.as_str()).unwrap_or("a3t");
+            let flow_name = arguments.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+            crate::canvas::deploy_request(storage.as_ref(), caller, flow_ns, flow_name, chosen, arguments).await
+        };
+        if let Some((req, rt, eff_ns, mode)) = target
         {
             let decision = flowr_policy::policy_hook().check(&req).await;
             flowr_policy::audit::record(&req, &decision);
@@ -2242,7 +2246,7 @@ async fn call_mcp_tool(
                     // A deploy approval is deliberately ONE-SHOT: approving this
                     // placement must not silently authorize the next one.
                     crate::approval::request_approval(
-                        session_id, caller, Some(&rt.name), "deploy_flow", arguments, &reason,
+                        session_id, caller, Some(&rt.name), tool_name, arguments, &reason,
                         &[flowr_policy::GrantScope::Once],
                     )
                     .await

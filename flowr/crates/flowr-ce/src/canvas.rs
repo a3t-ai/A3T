@@ -549,21 +549,30 @@ pub(crate) async fn deploy_request(
     params: &serde_json::Value,
 ) -> Option<(flowr_policy::ExecutionRequest, RuntimeSpec, String, String)> {
     let (rt, eff_ns, mode) = placement_target(storage, ns, name, runtime).await?;
-    let resource = flowr_policy::Resource::runtime(
-        rt.name.clone(),
-        eff_ns.clone(),
-        mode.clone(),
-        rt.labels.iter().map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let req = flowr_policy::ExecutionRequest {
+    Some((placement_request(principal, &rt, &eff_ns, &mode, params), rt, eff_ns, mode))
+}
+
+/// `flow:deploy` on runtime `rt` (into `eff_ns`, as `mode`): what every deploy is decided on.
+fn placement_request(
+    principal: &flowr_policy::Principal,
+    rt: &RuntimeSpec,
+    eff_ns: &str,
+    mode: &str,
+    params: &serde_json::Value,
+) -> flowr_policy::ExecutionRequest {
+    flowr_policy::ExecutionRequest {
         principal: principal.clone(),
         action: flowr_policy::actions::flow_deploy(),
-        resource,
+        resource: flowr_policy::Resource::runtime(
+            rt.name.clone(),
+            eff_ns.to_string(),
+            mode.to_string(),
+            rt.labels.iter().map(|(k, v)| (k.clone(), v.clone())),
+        ),
         context: Default::default(),
         attributes: Default::default(),
         params: params.clone(),
-    };
-    Some((req, rt, eff_ns, mode))
+    }
 }
 
 /// The `resource:create` request for registering runtime `name`.
@@ -1157,6 +1166,8 @@ pub(crate) struct DeployAgent {
     pub org_id: String,
     /// The flow every turn of it runs (`ns/name`).
     pub turn_flow: String,
+    /// `session` | `ephemeral` | `persistent` | `reactive` (an ephemeral agent keeps no memory).
+    pub mode: String,
 }
 
 impl DeployAgent {
@@ -1175,7 +1186,8 @@ impl DeployAgent {
             None => AGENT_TURN_FLOW.to_string(),
         };
         let project = Some(s("namespace")).filter(|p| !p.is_empty()).unwrap_or_else(|| "default".into());
-        Some(Self { name: Some(s("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone()), id, project, org_id: s("org_id"), turn_flow })
+        let mode = Some(s("mode")).filter(|m| !m.is_empty()).unwrap_or_else(|| "session".into());
+        Some(Self { name: Some(s("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone()), id, project, org_id: s("org_id"), turn_flow, mode })
     }
 
     pub(crate) fn agent_ref(&self) -> String {
@@ -1226,13 +1238,7 @@ async fn agent_deploy_view(storage: &dyn StorageBackend, a: &DeployAgent) -> ser
     };
     crate::ops::load(storage).await;
     let deployment = crate::ops::deployment_of_agent(&a.id);
-    let memory = match crate::agent_space::space_of(storage, &a.id).await {
-        Some(sp) => json!({ "resource": sp.resource, "namespace": sp.namespace, "own": true }),
-        None => json!({
-            "resource": crate::agent_space::org_adb(&a.org_id), "namespace": null, "own": false,
-            "defaultNamespace": crate::agent_space::default_namespace(&a.project, &a.id),
-        }),
-    };
+    let memory = agent_memory(a, crate::agent_space::space_of(storage, &a.id).await.as_ref());
     json!({
         "agent": { "id": a.id, "name": a.name, "project": a.project, "agentRef": a.agent_ref(), "flowRef": a.turn_flow },
         "canvas": canvas.map(|(ns, name, spec)| json!({ "namespace": ns, "name": name, "summary": preset_summary(&ns, &name, &spec), "spec": spec })),
@@ -1242,6 +1248,31 @@ async fn agent_deploy_view(storage: &dyn StorageBackend, a: &DeployAgent) -> ser
         "presets": op_list_presets(storage).await.get("presets").cloned().unwrap_or(json!([])),
     })
 }
+
+/// The memory every instance of agent `a` reads and writes, as its turns resolve
+/// it (`call_agent.rs`, phase 3): its own space (`agent_memory`) if it has one;
+/// else, on the A3T turn flow, the namespace that flow names — the agent's id —
+/// in the engine's default memory ADB; none for an ephemeral agent. A turn flow
+/// of its own sets its memory itself (`source: flow`).
+pub(crate) fn agent_memory(a: &DeployAgent, own: Option<&crate::agent_space::Space>) -> serde_json::Value {
+    let default_ns = crate::agent_space::default_namespace(&a.project, &a.id);
+    if let Some(sp) = own {
+        return json!({ "resource": sp.resource, "namespace": sp.namespace, "own": true, "source": "own" });
+    }
+    if a.turn_flow == AGENT_TURN_FLOW {
+        if a.mode == "ephemeral" {
+            return json!({ "resource": null, "namespace": null, "own": false, "source": "off", "defaultNamespace": default_ns });
+        }
+        // tmpl_a3t_agent: memory_namespace = its space // its id, in the core's
+        // memory_resource (system/tmpl_system_agent_engine: a3t/db_a3t_adb).
+        return json!({ "resource": AGENT_TURN_MEMORY, "namespace": a.id, "own": false, "source": "agent", "defaultNamespace": default_ns });
+    }
+    json!({ "resource": null, "namespace": null, "own": false, "source": "flow", "defaultNamespace": default_ns })
+}
+
+/// The memory ADB the core agent uses when an agent names none
+/// (`system/tmpl_system_agent_engine`, `memory_resource`).
+pub const AGENT_TURN_MEMORY: &str = "a3t/db_a3t_adb";
 
 fn principal_of(p: Option<axum::Extension<flowr_policy::Principal>>) -> Option<flowr_policy::Principal> {
     p.map(|axum::Extension(p)| p)
@@ -1276,20 +1307,7 @@ pub(crate) async fn op_put_agent_canvas(
     body: &serde_json::Value,
 ) -> Result<(String, String, CanvasSpec), String> {
     let existing = agent_canvas(storage, &a.id).await;
-    let base: CanvasSpec = if let Some(full) = body.get("spec").filter(|v| v.is_object()) {
-        serde_json::from_value(full.clone()).map_err(|e| format!("not a valid canvas spec: {e}"))?
-    } else if let Some(from) = body.get("from").and_then(|v| v.as_str()).filter(|f| !f.is_empty()) {
-        let (pns, pname) = from.split_once('/').ok_or_else(|| format!("from must be 'namespace/name', got '{from}'"))?;
-        let mut shape = load_canvas(storage, pns, pname).await?;
-        // A copy takes the preset's shape, not its words or binding.
-        shape.description = String::new();
-        shape
-    } else if let Some((_, _, spec)) = &existing {
-        spec.clone()
-    } else {
-        CanvasSpec::default()
-    };
-    let spec = a.bind(&base)?;
+    let spec = planned_agent_canvas(storage, a, body, existing.as_ref().map(|(_, _, s)| s)).await?;
     let cfg = serde_json::to_value(&spec).unwrap_or(json!({}));
     let (ns, name) = match existing {
         Some((ns, name, _)) => {
@@ -1306,6 +1324,79 @@ pub(crate) async fn op_put_agent_canvas(
         }
     };
     Ok((ns, name, spec))
+}
+
+/// The canvas agent `a` gets from `body` — `spec` (the whole canvas), else
+/// `from` (a preset's shape), else what it has (`existing`), else the default —
+/// with `runtime` (a pool chosen by name) pinned on top, bound to the agent.
+/// Nothing is written: the gate decides on exactly this before anything is.
+pub(crate) async fn planned_agent_canvas(
+    storage: &dyn StorageBackend,
+    a: &DeployAgent,
+    body: &serde_json::Value,
+    existing: Option<&CanvasSpec>,
+) -> Result<CanvasSpec, String> {
+    let mut base: CanvasSpec = if let Some(full) = body.get("spec").filter(|v| v.is_object()) {
+        serde_json::from_value(full.clone()).map_err(|e| format!("not a valid canvas spec: {e}"))?
+    } else if let Some(from) = body.get("from").and_then(|v| v.as_str()).filter(|f| !f.is_empty()) {
+        let (pns, pname) = from.split_once('/').ok_or_else(|| format!("from must be 'namespace/name', got '{from}'"))?;
+        let mut shape = load_canvas(storage, pns, pname).await?;
+        // A copy takes the preset's shape, not its words or binding.
+        shape.description = String::new();
+        shape
+    } else if let Some(spec) = existing {
+        spec.clone()
+    } else {
+        CanvasSpec::default()
+    };
+    if let Some(rt) = body.get("runtime").and_then(|v| v.as_str()).filter(|r| !r.is_empty()) {
+        base.placement.runtime = Some(rt.to_string());
+    }
+    a.bind(&base)
+}
+
+/// Whether a deploy body changes the canvas (else the agent's own is deployed as it is).
+fn changes_canvas(body: &serde_json::Value) -> bool {
+    ["spec", "from", "runtime"].iter().any(|k| body.get(*k).is_some_and(|v| !v.is_null()))
+}
+
+/// The `flow:deploy` request for deploying agent `id` with `body` (as
+/// `POST /canvas/agents/:id/deploy` takes it): decided on the placement its
+/// canvas would actually get. ONE builder for HTTP, direct MCP and the agent
+/// loop. `None`: no such agent, an invalid canvas, or no runtime takes it — the
+/// deploy itself reports which.
+pub(crate) async fn agent_deploy_request(
+    storage: &dyn StorageBackend,
+    principal: &flowr_policy::Principal,
+    id: &str,
+    body: &serde_json::Value,
+) -> Option<(flowr_policy::ExecutionRequest, RuntimeSpec, String, String)> {
+    let a = agent_for_deploy(storage, id).await.ok()?;
+    let existing = agent_canvas(storage, id).await;
+    let spec = planned_agent_canvas(storage, &a, body, existing.as_ref().map(|(_, _, s)| s)).await.ok()?;
+    let (rt, eff_ns, mode) = spec_target(storage, &spec, None).await?;
+    Some((placement_request(principal, &rt, &eff_ns, &mode, body), rt, eff_ns, mode))
+}
+
+/// Deploy agent `id` (the caller has gated it, [`agent_deploy_request`]): its
+/// canvas made or changed from `body` first when `body` asks, then placed.
+pub(crate) async fn op_deploy_agent(
+    storage: &dyn StorageBackend,
+    by: &str,
+    id: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, (axum::http::StatusCode, serde_json::Value)> {
+    use axum::http::StatusCode;
+    let a = agent_for_deploy(storage, id).await.map_err(|(c, e)| (c, json!({ "deployed": false, "error": e })))?;
+    let (ns, name, spec) = match agent_canvas(storage, id).await {
+        Some(found) if !changes_canvas(body) => found,
+        _ => op_put_agent_canvas(storage, &a, body)
+            .await
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, json!({ "deployed": false, "error": e })))?,
+    };
+    let mut v = op_deploy_canvas(storage, by, &ns, &name, &spec).await?;
+    v["agent"] = agent_deploy_view(storage, &a).await;
+    Ok(v)
 }
 
 /// `PUT /canvas/agents/:id` — make or change the agent's canvas ([`op_put_agent_canvas`]).
@@ -1344,22 +1435,17 @@ async fn deploy_agent(
         return e.into_response();
     }
     let body = body.map(|Json(b)| b).unwrap_or(json!({}));
-    let changes = body.get("spec").is_some() || body.get("from").is_some();
-    let (ns, name, spec) = match agent_canvas(storage, &id).await {
-        Some(found) if !changes => found,
-        _ => match op_put_agent_canvas(storage, &a, &body).await {
-            Ok(c) => c,
-            Err(e) => return http_err(axum::http::StatusCode::UNPROCESSABLE_ENTITY, e),
-        },
+    // Decided on the placement it would get, before its canvas is written.
+    let existing = agent_canvas(storage, &id).await;
+    let spec = match planned_agent_canvas(storage, &a, &body, existing.as_ref().map(|(_, _, s)| s)).await {
+        Ok(s) => s,
+        Err(e) => return http_err(axum::http::StatusCode::UNPROCESSABLE_ENTITY, e),
     };
     if let Err(denied) = gate_spec(storage, &principal, &spec).await {
         return denied;
     }
-    match op_deploy_canvas(storage, principal.id(), &ns, &name, &spec).await {
-        Ok(mut v) => {
-            v["agent"] = agent_deploy_view(storage, &a).await;
-            Json(v).into_response()
-        }
+    match op_deploy_agent(storage, principal.id(), &id, &body).await {
+        Ok(v) => Json(v).into_response(),
         Err((code, v)) => (code, Json(v)).into_response(),
     }
 }
@@ -1380,6 +1466,19 @@ mod agent_deploy_tests {
         let bare = DeployAgent::from_row(&json!({ "id": "agt-9", "variables": "{\"target\":\"tmpl_x\"}" })).unwrap();
         assert_eq!(bare.turn_flow, "a3t/tmpl_x");
         assert!(DeployAgent::from_row(&json!({ "name": "no id" })).is_none());
+    }
+
+    #[test]
+    fn the_deploy_view_names_the_memory_its_turns_use() {
+        let a = DeployAgent::from_row(&json!({ "id": "agt-7", "namespace": "acme" })).unwrap();
+        let own = crate::agent_space::Space { agent_id: "agt-7".into(), org_id: "acme".into(), resource: "a3t/db_a3t_adb".into(), namespace: "acme--agt-7".into() };
+        assert_eq!(agent_memory(&a, Some(&own))["namespace"], json!("acme--agt-7"));
+        let m = agent_memory(&a, None);
+        assert_eq!((m["namespace"].as_str(), m["resource"].as_str(), m["source"].as_str()), (Some("agt-7"), Some(AGENT_TURN_MEMORY), Some("agent")));
+        let eph = DeployAgent::from_row(&json!({ "id": "agt-8", "mode": "ephemeral" })).unwrap();
+        assert_eq!(agent_memory(&eph, None)["source"], json!("off"));
+        let custom = DeployAgent::from_row(&json!({ "id": "agt-9", "variables": "{\"target\":\"acme/flow_acme_turn\"}" })).unwrap();
+        assert_eq!(agent_memory(&custom, None)["source"], json!("flow"));
     }
 
     #[test]

@@ -46,7 +46,7 @@ async fn a_runtime_runs_what_the_console_queues() {
     let dir = tempfile::tempdir().unwrap();
     let console = flowr_ce::init_storage_with(dir.path().to_str().unwrap(), true).await.unwrap();
     console.workflows().register(WorkflowRecord::from_yaml(FLOW).unwrap()).await.unwrap();
-    flowr_storage::engine::set_pool_router(|_, flow| if flow == "hello" { "rt1".into() } else { "default".into() });
+    flowr_storage::engine::set_pool_router(|_, flow, _| if flow == "hello" { "rt1".into() } else { "default".into() });
     let url = serve(console.engine().unwrap(), "tok").await;
 
     // Runtime: its own registry copy (in production, the shared ADB registry),

@@ -2219,8 +2219,13 @@ pub(crate) async fn handle_agent_tool_call(
     // ── Target decisions for direct MCP callers ──
     // `flow:deploy` on the Runtime and `resource:create` for a new pool. There is
     // no approver on this path, so an Ask degrades to a denial.
-    if !pre_authorized && (name == "deploy_flow" || name == "create_runtime") {
-        let req = if name == "deploy_flow" {
+    if !pre_authorized && (name == "deploy_flow" || name == "deploy_agent" || name == "create_runtime") {
+        let req = if name == "deploy_agent" {
+            let id = args.get("agent_id").and_then(|v| v.as_str()).unwrap_or_default();
+            crate::canvas::agent_deploy_request(storage.as_ref(), principal, id, &args)
+                .await
+                .map(|(req, ..)| req)
+        } else if name == "deploy_flow" {
             let ns = args.get("namespace").and_then(|v| v.as_str()).unwrap_or("a3t");
             let flow = args.get("name").and_then(|v| v.as_str()).unwrap_or_default();
             let rt = args.get("runtime").and_then(|v| v.as_str());
@@ -2432,6 +2437,19 @@ pub(crate) async fn handle_agent_tool_call(
                 match crate::canvas::op_bind_canvas(storage.as_ref(), &ns_arg("a3t"), n, flow).await {
                     Ok(v) => CallToolResult::json(v),
                     Err(e) => CallToolResult::error(e),
+                },
+            );
+        }
+        "deploy_agent" => {
+            let Some(id) = args.get("agent_id").and_then(|v| v.as_str()).filter(|i| !i.is_empty()) else {
+                return Some(CallToolResult::error("agent_id is required".to_string()));
+            };
+            // Gated above (direct MCP) or in the agent loop (with an approver).
+            let body = json!({ "from": args.get("from"), "runtime": args.get("runtime") });
+            return Some(
+                match crate::canvas::op_deploy_agent(storage.as_ref(), principal.id(), id, &body).await {
+                    Ok(v) => CallToolResult::json(v),
+                    Err((_, e)) => CallToolResult::error(e.get("error").and_then(|v| v.as_str()).unwrap_or("not deployed").to_string()),
                 },
             );
         }
@@ -3015,6 +3033,18 @@ async fn run_worker(storage: Arc<dyn StorageBackend>) {
         if !engine_remote_enabled() {
             engine_remote::spawn_gateway(engine.clone());
             flowr_storage::engine::set_pool_router(router::route);
+            // The router reads the ledger (where each deployed agent and flow
+            // runs). Another console may deploy: follow its changes, as for triggers.
+            if std::env::var("FLOWR_REGISTRY_ADB").map(|u| !u.is_empty()).unwrap_or(false) {
+                let storage = storage.clone();
+                tokio::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+                    loop {
+                        tick.tick().await;
+                        ops::load(storage.as_ref()).await;
+                    }
+                });
+            }
         }
         install_inline_runner(storage.clone());
         return engine_worker::run(storage, engine, engine_worker::worker_pools()).await;
@@ -3132,7 +3162,7 @@ fn install_inline_runner(storage: Arc<dyn StorageBackend>) {
     flowr_mcp_core::tools::set_inline_runner(Arc::new(move |req: flowr_types::ExecutionRequest| {
         let storage = storage.clone();
         Box::pin(async move {
-            let pool = router::route(&req.namespace, &req.name);
+            let pool = router::route(&req.namespace, &req.name, &req.input);
             if !engine_worker::worker_pools().contains(&pool) {
                 return None;
             }

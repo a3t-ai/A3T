@@ -358,6 +358,25 @@ onto a specific pool the user chose; it must still satisfy the canvas's selector
             }),
         },
         Tool {
+            name: "deploy_agent".to_string(),
+            description: "Deploy an AGENT — not its turn flow — through a canvas of its own: \
+where its instances load (shared pool or isolated sandbox), how many, sessions and restarts. \
+Its first deploy makes that canvas: from `from` (a preset from list_canvas_presets) or the \
+default (shared pool, one instance); later deploys reuse it unless `from` or `runtime` is \
+given. Every instance shares the agent's one memory space. Like deploy_flow, a production \
+pool or a dedicated runtime needs the user's approval: call it and the platform asks them."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string", "description": "The agent's id (list_agents)" },
+                    "from": { "type": "string", "description": "Optional: a preset canvas 'namespace/name' to take its shape from" },
+                    "runtime": { "type": "string", "description": "Optional: the runtime pool to deploy onto (from list_runtimes)" }
+                },
+                "required": ["agent_id"]
+            }),
+        },
+        Tool {
             name: "list_deployments".to_string(),
             description: "Show every runtime with what is deployed on it (flows and agents), \
 each deployment's state (serving, paused, runtime-paused, hibernated), recent activity (runs, \
@@ -1048,7 +1067,7 @@ pub const AGENT_RUNTIME_TOOLS: &[&str] = &[
     // Deployment (canvas) — implemented in flowr-ce beside the canvas handlers,
     // so they route through the agent-runtime interceptor like the agent tools.
     "list_canvas_presets", "get_canvas", "list_runtimes", "preview_placement",
-    "clone_canvas", "bind_canvas", "deploy_flow", "update_canvas", "create_runtime",
+    "clone_canvas", "bind_canvas", "deploy_flow", "deploy_agent", "update_canvas", "create_runtime",
     // Runtime operations — the deployment ledger in flowr-ce (`ops`).
     "list_deployments", "probe_deployment", "pause_deployment", "resume_deployment",
     "restart_deployment", "undeploy", "terminate_deployment", "terminate_runtime",

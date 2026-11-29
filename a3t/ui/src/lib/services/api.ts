@@ -693,8 +693,10 @@ export interface AgentDeployView {
   canvas: { namespace: string; name: string; summary: any; spec: any } | null;
   placement: { placedRuntime: string | null; matched: boolean; mode: string; namespace: string; error?: string } | null;
   deployment: { id: string; runtime: string; state: string; canvas: string; mode: string; deployedAt: string; deployedBy: string } | null;
-  /** The one space every instance reads and writes; `own: false` = its template's memory. */
-  memory: { resource: string; namespace: string | null; own: boolean; defaultNamespace?: string };
+  /** The one space every instance reads and writes, as its turns resolve it: its own
+   *  (`own`), the namespace its turn flow names (`agent`: its id), none (`off`:
+   *  ephemeral), or set by a turn flow of its own (`flow`). */
+  memory: { resource: string | null; namespace: string | null; own: boolean; source: 'own' | 'agent' | 'off' | 'flow'; defaultNamespace?: string };
   presets: { namespace: string; name: string; description: string; mode: string; scaling: any; session: string }[];
 }
 

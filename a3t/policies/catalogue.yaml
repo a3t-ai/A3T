@@ -134,7 +134,7 @@ permissions:
     tools: [list_deployments, probe_deployment]
   - id: deployments.deploy
     label: Deploy flows and agents
-    tools: [deploy_flow]
+    tools: [deploy_flow, deploy_agent]
     actions: [flow:deploy]
   - id: production.deploy
     label: Deploy to production

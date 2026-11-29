@@ -117,15 +117,16 @@
 {#if view}
   <div class="card">
     <div class="card-head"><h3>Shared memory</h3><span>every instance reads and writes the same memory</span></div>
-    <dl class="kv">
-      {#if view.memory.own}
-        <dt>Space</dt><dd class="mono">{view.memory.namespace}</dd>
+    {#if view.memory.source === 'off'}
+      <p class="dim">None: it runs ephemeral, so no instance keeps memory between turns.</p>
+    {:else if view.memory.source === 'flow'}
+      <p class="dim">Its turn flow <span class="mono">{view.agent.flowRef}</span> sets its memory itself.</p>
+    {:else}
+      <dl class="kv">
+        <dt>Space</dt><dd><span class="mono">{view.memory.namespace}</span>{#if !view.memory.own} <span class="dim">— named by its turn flow; not registered as a space of its own</span>{/if}</dd>
         <dt>On</dt><dd class="mono">{view.memory.resource}</dd>
-      {:else}
-        <dt>Space</dt><dd>its template's memory <span class="dim">— no space of its own yet (it would be <span class="mono">{view.memory.defaultNamespace}</span>)</span></dd>
-        <dt>On</dt><dd class="mono">{view.memory.resource}</dd>
-      {/if}
-    </dl>
+      </dl>
+    {/if}
     <p class="dim">Scaling adds instances, never memories: what one instance learns, the others recall. Sessions above are per conversation; this space is per agent.</p>
     {#if ongo}<div class="acts"><button class="link" onclick={() => ongo('memory')}>Memory →</button></div>{/if}
   </div>
