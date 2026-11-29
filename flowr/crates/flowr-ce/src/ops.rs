@@ -498,8 +498,27 @@ pub async fn record_deploy(
         updated_at: now,
     };
     store(storage, &d).await?;
+    agent_status(storage, &d, if d.is_paused() { "paused" } else { "active" }).await;
     info!(deployment = %id, runtime = %runtime, by = %by, "deployment recorded");
     Ok(d)
+}
+
+/// An agent's own status follows its deployment — `active` (deployed), `paused`,
+/// or `draft` (no deployment) — so the Agents list, the agent's page and the
+/// chat's get_agent say what it is (UAT V4). Logged, never fatal: the
+/// deployment is the record.
+async fn agent_status(storage: &dyn StorageBackend, d: &Deployment, status: &str) {
+    if d.kind != "agent" {
+        return;
+    }
+    let db = crate::platform_db::open_platform_db(storage, Some(crate::handlers::call_lancedb::platform_db_resource()),
+        crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+    let mut v = serde_json::Map::new();
+    v.insert("status".into(), json!(status));
+    v.insert("updated_at".into(), json!(Utc::now().to_rfc3339()));
+    if let Err(e) = db.update("agent_configs", &format!("id = {}", crate::handlers::call_lancedb::sql_quote(&d.target)), &v).await {
+        warn!(agent = %d.target, error = %e, "agent status not updated after its deployment changed");
+    }
 }
 
 /// Record which Canvas CR a deploy pushed (`ns/name`), for undeploy.
@@ -534,6 +553,7 @@ pub async fn pause(storage: &dyn StorageBackend, id: &str, by: &str, reason: Opt
     d.pause_reason = reason.filter(|r| !r.is_empty()).map(str::to_string);
     d.updated_at = Utc::now();
     store(storage, &d).await?;
+    agent_status(storage, &d, "paused").await;
     let status = effective_paused_status(&d);
     info!(deployment = %d.id, by = %by, "deployment paused");
     Ok(json!({
@@ -555,6 +575,7 @@ pub async fn resume(storage: &dyn StorageBackend, id: &str, by: &str) -> Result<
     d.pause_reason = None;
     d.updated_at = Utc::now();
     store(storage, &d).await?;
+    agent_status(storage, &d, "active").await;
     info!(deployment = %d.id, by = %by, "deployment resumed");
     let rt_paused = ledger()
         .read()
@@ -637,6 +658,7 @@ pub async fn undeploy(storage: &dyn StorageBackend, id: &str, by: &str) -> Resul
         .await
         .map_err(|e| format!("failed to remove deployment {}: {e}", d.id))?;
     ledger().write().unwrap().deployments.remove(&d.id);
+    agent_status(storage, &d, "draft").await;
     info!(deployment = %d.id, by = %by, "undeployed");
     Ok(json!({
         "undeployed": true,
