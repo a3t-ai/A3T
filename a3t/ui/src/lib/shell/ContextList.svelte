@@ -225,7 +225,7 @@
   const NEW_LABEL: Record<string, string> = {
     chat: 'New conversation', projects: 'New project', agents: 'New agent', templates: 'New template',
     triggers: 'New trigger', resources: 'New resource', canvas: 'New canvas', runtime: 'New runtime',
-    security: 'New policy', executions: 'Run a flow', datarooms: 'New storage', knowledge: 'New knowledge graph',
+    security: 'New rule', executions: 'Run a flow', datarooms: 'New storage', knowledge: 'New knowledge graph',
   };
   // Only offered to whoever can make one: a Viewer starts conversations only;
   // policies are InfoSec's; in a project, its writers.

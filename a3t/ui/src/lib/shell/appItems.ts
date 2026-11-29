@@ -447,9 +447,20 @@ async function loadAll(source: string): Promise<AppItem[]> {
       out.push({ id: `orgfiles:${org.handle}`, label: 'Policies', namespace: org.handle, sub: 'its rules: who may do what, where and when' });
       out.push({ id: `agents:${org.id}`, label: 'Agents', namespace: org.handle, sub: 'every agent: owner, reach, keys, risk' });
     }
-    for (const p of (r.ok ? r.data?.policies ?? [] : []) as any[]) {
-      if (!inContext(p.namespace, 'shared')) continue;
-      out.push({ id: `policy:${p.namespace}/${p.name}`, label: p.name, namespace: p.namespace, sub: p.description || 'Cedar policy' });
+    // Each project's rules: its owner's (org or personal space), filtered to it.
+    // Projects whose security you look after: InfoSec all, an org's admins and
+    // security admins the org's, owners their personal ones.
+    const { ownSpaces: own0 } = await import('$lib/stores/auth');
+    const { get: get0 } = await import('svelte/store');
+    const mine = get0(own0);
+    const orgHandles = new Set((orgs as any[]).filter((o) => o.my_role === 'admin' || o.my_role === 'securityadmin').map((o) => o.handle));
+    for (const p of getProjects()) {
+      const info = p.info;
+      if (!info || p.platform || !inContext(p.name, 'owned')) continue;
+      const looks = infosec || mine.includes(p.name) || (info.owner_kind === 'org' && orgHandles.has(info.owner));
+      if (!looks) continue;
+      out.push({ id: `projrules:${p.name}`, label: 'Rules', namespace: p.name,
+        sub: info.owner_kind === 'org' ? `who may do what here · from org ${info.owner}'s rules` : 'who may do what here · your personal space' });
     }
     // The rules of the agents in your own projects: their own, and what they inherit.
     const { ownSpaces } = await import('$lib/stores/auth');
@@ -465,9 +476,9 @@ async function loadAll(source: string): Promise<AppItem[]> {
       const secs = await Promise.all(here.map(async (a: any) => [a, await agentSpaceApi.security(a.id)] as const));
       for (const [a, r] of secs) {
         const p = r.ok ? r.data?.policy : null;
-        if (!p || (!p.set && !(p.inherited?.length))) continue;
+        if (!p) continue;
         out.push({ id: `agentpol:${a.id}`, label: `${displayName(a)} — rules`, ref: a.id, namespace: a.namespace,
-          sub: [p.rules.length ? `${p.rules.length} rule${p.rules.length === 1 ? '' : 's'} of its own` : '',
+          sub: [p.rules.length ? `${p.rules.length} rule${p.rules.length === 1 ? '' : 's'} of its own` : 'no rules of its own',
                 p.inherited?.length ? `inherits from ${p.inherited.map((x: any) => displayName({ name: x.from, namespace: a.namespace })).join(', ')}` : ''].filter(Boolean).join(' · ') });
       }
     }

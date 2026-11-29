@@ -13,7 +13,7 @@
     fileYaml, toYamlRule, rulesOf, PATTERNS, fromPattern, slug,
   } from './model';
 
-  let { org, files, projects, roles, perms, canEdit, target, onclose, onsaved, timezone = null, seed = null, closeLabel = '← All rules' }: {
+  let { org, files, projects, roles, perms, canEdit: mayEdit, target, onclose, onsaved, timezone = null, seed = null, closeLabel = '← All rules', agent = null, ownerLabel = '' }: {
     org: string; files: OrgPolicyFiles | null; projects: string[]; roles: string[];
     perms: { id: string; label: string }[]; canEdit: boolean;
     /// An existing rule (its file and index) or null for a new one.
@@ -24,7 +24,14 @@
     /// A new rule's starting parts (e.g. the agent it is for).
     seed?: Partial<Rule> | null;
     closeLabel?: string;
+    /// An agent's own rules (`org` is `agent:<id>`): one file, policies/profile.yaml,
+    /// that applies to the agent wherever it runs (no applies_to), always on.
+    agent?: string | null;
+    /// What the owner is called on screen (the org, the personal space, the agent).
+    ownerLabel?: string;
   } = $props();
+  const who_ = $derived(ownerLabel || org);
+  const PROFILE = 'policies/profile.yaml';
 
   const parse = (t: string): any => { try { return YAML.parse(t) ?? {}; } catch { return {}; } };
   const label = (id: string) => perms.find((p) => p.id === id)?.label ?? (id.startsWith('tools.') ? `call ${id.slice(6)}` : id);
@@ -35,7 +42,10 @@
   const existingY = existing ? parse(existing.content) : null;
   const start = untrack(() => (existingY ? rulesOf(existingY)[target!.index] ?? blankRule() : { ...blankRule(), ...(seed ?? {}) } as Rule));
   let r = $state<Rule>(start);
-  let path = $state(existing?.path ?? '');
+  let path = $state(untrack(() => existing?.path ?? (agent ? PROFILE : '')));
+  /// An inherited rule (from an ancestor agent) is read here, changed there.
+  const inheritedFrom = (existing as any)?.inherited_from as string | undefined;
+  const canEdit = $derived(mayEdit && !(existing as any)?.read_only);
   let fileName = $state(existingY?.name ?? '');
 
   const autoPath = $derived(`policies/${slug(fileName || r.reason || r.doing.join(' ') || 'new-rule')}.yaml`);
@@ -99,7 +109,14 @@
     if (existingY && path === existing?.path) {
       const others = (existingY.rules ?? []).map((x: any, i: number) => (i === target!.index ? toYamlRule(r) : x));
       const doc = { ...existingY, rules: others };
-      doc.applies_to = r.projects.length ? { projects: [...r.projects] } : { org: true };
+      if (agent) delete doc.applies_to; else doc.applies_to = r.projects.length ? { projects: [...r.projects] } : { org: true };
+      return YAML.stringify(doc, { lineWidth: 100 });
+    }
+    if (agent) {
+      const y = parse(policyFiles.find((x) => x.path === PROFILE)?.content ?? '');
+      const doc = Object.keys(y).length ? { ...y } : { kind: 'a3t/policy', name: 'profile', description: `What ${agent} may not do, wherever it runs.` };
+      delete (doc as any).applies_to;
+      (doc as any).rules = [...((doc as any).rules ?? []), toYamlRule(r)];
       return YAML.stringify(doc, { lineWidth: 100 });
     }
     if (path) {
@@ -136,10 +153,11 @@
     const p = savePath; const body = content();
     // A rule that only logs, or a save in shadow, never enforces on the way.
     const shadow = mode === 'shadow' || r.effect === 'log';
-    const s = await orgPolicy.save(org, p, body, { shadow });
+    const s = await orgPolicy.save(org, p, body, agent ? {} : { shadow });
     busy = '';
     if (!s.ok) { saveErr = ((s as any).detail?.errors ?? [s.error ?? `HTTP ${s.status}`]).join('; '); return; }
     if (s.data?.pending) { onsaved(s.data.message ?? 'Held for approval (Changes).'); return; }
+    if (agent) { onsaved(`Saved: ${agent}'s rules apply at once.`); return; }
     onsaved(shadow ? `Saved in ${p}, running in shadow: what it would refuse goes to the decision log.` : `Saved in ${p} and enforced.`);
   }
 
@@ -196,10 +214,14 @@
       </div>
 
       <span class="pl">Where</span>
-      <div class="chips">
-        <button class:on={!r.projects.length} onclick={() => (r.projects = [])}>whole org</button>
-        {#each projects as x (x)}<button class:on={r.projects.includes(x)} onclick={() => (r.projects = toggle(r.projects, x))}>{x}</button>{/each}
-      </div>
+      {#if agent}
+        <div class="chips"><span class="dim small">{inheritedFrom ? `agents that inherit from ${inheritedFrom}` : `this agent, wherever it runs (and agents that inherit from it)`}</span></div>
+      {:else}
+        <div class="chips">
+          <button class:on={!r.projects.length} onclick={() => (r.projects = [])}>all of {who_}</button>
+          {#each projects as x (x)}<button class:on={r.projects.includes(x)} onclick={() => (r.projects = toggle(r.projects, x))}>{x}</button>{/each}
+        </div>
+      {/if}
 
       <span class="pl">{r.effect === 'only' ? 'Only when' : 'When'}</span>
       <div class="chips rel">
@@ -283,7 +305,9 @@
   <div class="card foot">
     <div class="filerow">
       <span class="pl">Saved in</span>
-      {#if target}
+      {#if agent}
+        <span class="mono">{inheritedFrom ? `${inheritedFrom} · ` : ''}{PROFILE}</span><span class="dim small">· {inheritedFrom ? 'inherited: change it on that agent' : 'its own rules file; always on, every save a version'}</span>
+      {:else if target}
         <span class="mono">{existing?.path}</span><span class="dim small">· a policy file with {ruleCountIn(existing?.path ?? '')} rule{ruleCountIn(existing?.path ?? '') === 1 ? '' : 's'}; Where applies to all of them</span>
       {:else}
         <select class="tin sm" bind:value={path} aria-label="File">
@@ -293,13 +317,15 @@
         {#if !path}<input class="tin sm mono" bind:value={fileName} placeholder={autoPath.replace(/^policies\/|\.yaml$/g, '')} aria-label="File name" /><span class="dim small mono">→ {autoPath}</span>{/if}
       {/if}
     </div>
-    <p class="dim small">Every rule lives in a policy file of the org (Files). A file is switched on, off or to shadow as a whole, and each save is a version.</p>
+    {#if !agent}<p class="dim small">Every rule lives in a policy file of {who_} (Files). A file is switched on, off or to shadow as a whole, and each save is a version.</p>{/if}
     {#if saveErr}<div class="note bad">{saveErr}</div>{/if}
     <div class="acts">
-      {#if canEdit}
+      {#if canEdit && agent}
+        <button class="btn2 primary" disabled={!!busy || !!later.length || !!errors?.length || errors === null} onclick={() => save('enforce')}>{busy === 'enforce' ? 'Saving…' : 'Save'}</button>
+      {:else if canEdit}
         <button class="btn2 primary" disabled={!!busy || !!later.length || !!errors?.length || errors === null} onclick={() => save('shadow')}>{busy === 'shadow' ? 'Saving…' : 'Save in shadow'}</button>
         {#if r.effect !== 'log'}<button class="btn2" disabled={!!busy || !!later.length || !!errors?.length || errors === null} onclick={() => save('enforce')}>{busy === 'enforce' ? 'Saving…' : 'Save and enforce'}</button>{/if}
-      {:else}<span class="dim">You can read and try this rule; changing {org}'s rules is for its security admins.</span>{/if}
+      {:else}<span class="dim">{inheritedFrom ? `Inherited from ${inheritedFrom}: change it there.` : `You can read and try this rule; changing ${who_}'s rules is for those who look after its security.`}</span>{/if}
       <button class="btn2 quiet" onclick={onclose}>Cancel</button>
     </div>
   </div>

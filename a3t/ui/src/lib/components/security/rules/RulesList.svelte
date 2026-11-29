@@ -6,11 +6,18 @@
   import { audit, type OrgPolicyFiles } from '$lib/services/api';
   import { rulesOf, sentence } from './model';
 
-  let { org, files, projects, perms, canEdit, onopen }: {
+  let { org, files, projects, perms, canEdit, onopen, ownerLabel = '', agent = null, project = '' }: {
     org: string; files: OrgPolicyFiles | null; projects: string[];
     perms: { id: string; label: string }[]; canEdit: boolean;
     onopen: (t: { path: string; index: number } | null) => void;
+    /// What the owner is called on screen (the org, the personal space, the agent).
+    ownerLabel?: string;
+    /// An agent's own rules: its file and what it inherits (read only).
+    agent?: string | null;
+    /// Open filtered to this project (a project's rules are its owner's, here).
+    project?: string;
   } = $props();
+  const who_ = $derived(ownerLabel || org);
 
   const parse = (t: string): any => { try { return YAML.parse(t) ?? {}; } catch { return {}; } };
   const label = (id: string) => perms.find((p) => p.id === id)?.label ?? (id.startsWith('tools.') ? `call ${id.slice(6)}` : id);
@@ -22,11 +29,12 @@
       if (f.kind !== 'policy') continue;
       const y = parse(f.content);
       const ps: string[] = y?.applies_to?.projects ?? [];
-      const where = y?.applies_to?.org || !ps.length ? 'whole org' : ps.join(', ');
+      const from = (f as any).inherited_from as string | undefined;
+      const where = agent ? (from ? `inherited from ${from}` : 'this agent') : y?.applies_to?.org || !ps.length ? `all of ${who_}` : ps.join(', ');
       const state = f.enforced ? 'on' : (f as any).shadow ? 'shadow' : 'off';
       rulesOf(y).forEach((r, i) => {
         const raw = y.rules?.[i];
-        out.push({ path: f.path, index: i, id: `${org}/${y.name}/r${i + 1}`, projects: ps, where, state, raw: !r,
+        out.push({ path: f.path, index: i, id: `${agent ? `${(f as any).project ?? ""}/` : `${org}/`}${y.name}/r${i + 1}`, projects: ps, where, state, raw: !r,
           say: r ? sentence(r, label) : (raw?.reason ? `${raw.reason}` : 'A rule this page can\'t show') });
       });
       if (y?.cedar) out.push({ path: f.path, index: -1, id: `${org}/${y.name}/cedar`, projects: ps, where, state, raw: true, say: 'Cedar written by hand (expert block)' });
@@ -35,7 +43,8 @@
   });
   const others = $derived((files?.files ?? []).filter((f) => f.kind !== 'policy'));
 
-  let scope = $state('');
+  // svelte-ignore state_referenced_locally
+  let scope = $state(project);
   const shown = $derived(rows.filter((x) => !scope || !x.projects.length || x.projects.includes(scope)));
   const n = (s: string) => rows.filter((x) => x.state === s).length;
 
@@ -45,7 +54,11 @@
   $effect(() => {
     const h = org;
     void (async () => {
-      const r = await audit.query({ org: h, since_ms: Date.now() - 7 * 864e5, limit: 1000 });
+      const since_ms = Date.now() - 7 * 864e5;
+      // Who decided: the agent's calls, the project's, or the owner's (an org, or a personal space's projects).
+      const r = agent ? await audit.query({ agent, since_ms, limit: 1000 })
+        : project ? await audit.query({ project, since_ms, limit: 1000 })
+        : await audit.query({ org: h, since_ms, limit: 1000 });
       if (h !== org) return;
       if (!r.ok) { countsNote = `Decisions could not be read: ${r.error ?? r.status}`; return; }
       const c: Record<string, { deny: number; ask: number }> = {};
@@ -69,16 +82,16 @@
 
 <div class="rl">
   <div class="row">
-    <select class="tin" bind:value={scope} aria-label="Where">
-      <option value="">{org} · all projects</option>{#each projects as p (p)}<option value={p}>{p}</option>{/each}
-    </select>
+    {#if !agent}<select class="tin" bind:value={scope} aria-label="Where">
+      <option value="">{who_} · all projects</option>{#each projects as p (p)}<option value={p}>{p}</option>{/each}
+    </select>{/if}
     <span class="st on">On {n('on')}</span><span class="st shadow">Shadow {n('shadow')}</span><span class="st off">Off {n('off')}</span>
     <span class="grow"></span>
     {#if canEdit}<button class="btn2 primary" onclick={() => onopen(null)}>+ New rule</button>{/if}
   </div>
 
   {#if !rows.length}
-    <div class="card"><p class="empty">{org} has no rules yet. {canEdit ? 'Add one with New rule: describe it in words or start from a pattern.' : ''}</p></div>
+    <div class="card"><p class="empty">{who_} has no rules yet. {canEdit ? 'Add one with New rule: describe it in words or start from a pattern.' : ''}</p></div>
   {:else}
     <div class="card tbl">
       <table>

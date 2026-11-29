@@ -9,7 +9,8 @@
 
   // The agent's rules are security: its org's admins and security admins change
   // them (FlowR says so in `policy.can_edit`), not its project's writers.
-  let { agent }: { agent: AgentRec; canEdit?: boolean } = $props();
+  let { agent, part = 'all' }: { agent: AgentRec; canEdit?: boolean; part?: 'all' | 'profile' } = $props();
+  // part 'profile': what it can reach and is bound to (Security shows its rules in the rule editor).
 
   type Rule = { cannot?: string[]; needs_approval?: string[]; timeout?: string; on?: { tools?: string[]; models?: { not_in?: string[]; in?: string[] } }; reason: string; who?: unknown };
   let prof = $state<AgentSecurity | null>(null);
@@ -220,6 +221,7 @@
       </ul>
     </div>
 
+    {#if part === 'all'}
     <div class="card">
       <div class="card-head"><h3>3 · Its own rules</h3><span>travel with it when it is copied or sold</span>
         {#if canEdit}<span class="grow"></span><button class="btn2 quiet" onclick={() => { advanced = !advanced; source = prof?.policy.source ?? ''; }}>{advanced ? 'Rules' : 'Advanced'}</button>{/if}</div>
@@ -290,9 +292,10 @@
       </div>
     {/if}
 
+    {/if}
     {#if !canEdit}<p class="dim">Only the org's admins and security admins, or the owner of its personal project, change these rules.</p>{/if}
 
-    {#if prof.policy.history?.length}
+    {#if part === 'all' && prof.policy.history?.length}
       <div class="card">
         <div class="card-head"><h3>Changes</h3><span>every change to its rules, kept</span></div>
         <ul class="rows wide">
