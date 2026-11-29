@@ -121,6 +121,18 @@ impl TaskHandler for LanceDbHandler {
                 Ok(TaskResult::new(db.create_table(table_name, schema, mode).await.map_err(comm)?))
             }
 
+            // A new column on a table that has rows (inserts naming it are refused
+            // until then): `columns: [name, …]`, UTF-8, empty in existing rows.
+            "add_columns" => {
+                let columns: Vec<String> = with.get("columns").and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                if columns.is_empty() {
+                    return Err(RuntimeError::task_failed(&task.name, "add_columns requires 'columns'"));
+                }
+                Ok(TaskResult::new(db.add_columns(table_name, &columns).await.map_err(comm)?))
+            }
+
             "update" => {
                 let filter = with.get("filter").and_then(|v| v.as_str())
                     .ok_or_else(|| RuntimeError::task_failed(&task.name, "update requires 'filter'"))?;

@@ -459,7 +459,7 @@ fn cut_off(err: &str) -> bool {
 /// nothing (an upsert writes the same row again; create-if-missing finds it made).
 fn idempotent_action(kind: &str, body: &Value) -> bool {
     match kind {
-        "list_tables" | "upsert" => true,
+        "list_tables" | "upsert" | "add_columns" => true,
         "aql" => aql_read(body),
         "create_table" => body.get("mode").and_then(|m| m.as_str()).is_none_or(|m| m == "create_if_not_exists" || m == "exist_ok"),
         _ => false,

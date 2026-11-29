@@ -111,12 +111,25 @@ struct AgentSettings {
     /// See [`run_hooks`] for the phases and what each may change.
     #[serde(default)]
     hooks: HashMap<String, Vec<String>>,
+    /// The JSON Schema every answer must match (the agent's Output setting). When
+    /// set, the model is told to answer with one JSON value only, its answer is
+    /// read as JSON and checked, and a reply that doesn't match is sent back with
+    /// the errors (`output_retries` times) before the turn fails as
+    /// `output_schema_failed`. The answer is then the JSON alone, never prose.
+    #[serde(default)]
+    output_schema: Option<Value>,
+    /// How many times a reply that doesn't match `output_schema` is sent back.
+    #[serde(default = "default_output_retries")]
+    output_retries: u32,
 }
 
 fn default_system_prompt() -> String { "You are a helpful assistant.".to_string() }
 fn default_max_iterations() -> usize { 10 }
 fn default_max_tokens() -> u32 { 4096 }
-fn default_temperature() -> f64 { 0.7 }
+/// Agents answer people and systems (support, operations): low by default, so the
+/// same question gets the same answer. Each agent can raise it.
+fn default_temperature() -> f64 { 0.2 }
+fn default_output_retries() -> u32 { 2 }
 fn default_memory_namespace() -> String { "default".to_string() }
 fn default_ttl() -> u64 { 1800 }
 
@@ -622,6 +635,18 @@ impl TaskHandler for AgentHandler {
         }
 
         let mut state = AgentState::new(&config);
+        // Q1: its output schema, checked before the turn spends anything. A schema
+        // that isn't JSON Schema is a settings error, said as one.
+        let output_validator = match &config.config.output_schema {
+            Some(schema) => Some(super::output_schema::compile(schema).map_err(|detail| RuntimeError::Raised {
+                error_type: "https://a3t.io/errors/output-schema".into(),
+                title: "Output schema not valid".into(),
+                status: 422,
+                detail: format!("{detail}; fix it in the agent's Model & tools → Output"),
+                instance: None,
+            })?),
+            None => None,
+        };
 
         // Sync state to context for extension visibility
         ctx.context = state.to_context_value(&config);
@@ -716,7 +741,8 @@ impl TaskHandler for AgentHandler {
             None => None,
         };
         let turn_started = std::time::Instant::now();
-        let mut turn_usage = (0u64, 0u64);
+        // B3: tokens and cost of every model call this turn makes.
+        let mut spent = Spent::default();
         // RT-6: whether this turn has read output from outside A3T.
         let mut untrusted_seen = false;
         // before_recall: what memory is searched with (`query`).
@@ -727,10 +753,19 @@ impl TaskHandler for AgentHandler {
                 Err(e) => warn!(error = %e, "before_recall hook failed; recall uses the message"),
             }
         }
-        let recalled = match &memory {
-            Some(m) => Some(m.recall(&config.config.memory_config, &recall_query).await),
-            None => None,
-        };
+        // The memory recall and the tool listing don't depend on each other: they run
+        // side by side (J5). A turn a procedure answers never uses the tools.
+        let ceiling_for_hints = build_ceiling_attributes(&config.config, &ctx.template_meta);
+        let (recalled, tools) = tokio::join!(
+            async {
+                match &memory {
+                    Some(m) => Some(m.recall(&config.config.memory_config, &recall_query).await),
+                    None => None,
+                }
+            },
+            gather_tools(&http_client, &storage, &agent_principal, &config.config, &config.session_id, record.namespace.as_deref(), ceiling_for_hints),
+        );
+        let mut offered = Some(tools);
         if let Some(r) = &recalled {
             debug!(facts = r.facts.len(), working = r.working.len(), episodic = r.episodic.len(), "memory recalled");
             if let Some(section) = r.prompt_section() {
@@ -772,14 +807,18 @@ impl TaskHandler for AgentHandler {
             debug!("procedural hit — skipping reasoning loop");
             // No model streams this answer: send it to an attached chat stream
             // as one piece, as the model's tokens would be.
-            if let Some(answer) = &state.agent_response {
+            if let (Some(answer), None) = (&state.agent_response, &output_validator) {
                 crate::token_stream::publish(&config.session_id, "token", answer.clone());
             }
         }
 
         if !state.procedural_hit {
             // ── Phase 5: BUILD PROMPT ──────────────────────
-            // System prompt is already set from config
+            // The agent's instructions are set from config; an output schema is
+            // said last, so it is the last thing the model reads before answering.
+            if let Some(schema) = &config.config.output_schema {
+                state.system_prompt.push_str(&super::output_schema::instruction(schema));
+            }
 
             // ── Phase 6: APPEND USER MESSAGE ───────────────
             state.messages.push(Message {
@@ -803,109 +842,11 @@ impl TaskHandler for AgentHandler {
                 return Err(RuntimeError::Denied { task: task.name.clone(), reason, policy_ids });
             }
 
-            // Build tool list: merge inline tools + tool_flows (fetch flow metadata)
-            // The same ceiling the gate will apply, so the advertised permission
-            // state matches what actually happens when the tool is called.
-            let ceiling_for_hints = build_ceiling_attributes(&config.config, &ctx.template_meta);
-            let mut all_tools: Vec<Value> = config.config.tools.clone();
-            for (tool_name, flow_ref) in &config.config.tool_flows {
-                match storage.workflows().get(&flow_ref.namespace, &flow_ref.name).await {
-                    Ok(record) => {
-                        // The entry's own description and schema (TF-1), else the flow's.
-                        let description = flow_ref.description.clone()
-                            .or_else(|| record.metadata.description.clone())
-                            .unwrap_or_else(|| format!("Execute workflow {}/{}", flow_ref.namespace, flow_ref.name));
-                        let input_schema = if let Some(s) = flow_ref.schema.clone() { s } else { match record.parse() {
-                            Ok(swf) => {
-                                // Try to get input.schema from the parsed workflow
-                                if let Some(input) = swf.input {
-                                    input.schema.unwrap_or(json!({"type": "object"}))
-                                } else {
-                                    json!({"type": "object", "properties": {}, "description": "No input schema defined"})
-                                }
-                            }
-                            Err(_) => json!({"type": "object"}),
-                        } };
-                        all_tools.push(json!({
-                            "name": tool_name,
-                            "description": description,
-                            "input_schema": input_schema,
-                        }));
-                        info!(tool = %tool_name, flow = %flow_ref.name, "registered tool_flow as LLM tool");
-                    }
-                    Err(e) => {
-                        warn!(tool = %tool_name, flow = %flow_ref.name, error = %e, "failed to load tool_flow — skipping");
-                    }
-                }
-            }
-
-            // Discover tools from MCP servers (tools/list) and advertise them to the LLM.
-            // Tool calls the LLM makes for these names are dispatched via call_mcp_tool,
-            // to the server that advertised the tool (`tool_server`). Dispatching every
-            // call to the first server sent e.g. ADB's `recall` to FlowR ("Unknown tool").
-            let mut tool_server: HashMap<String, String> = HashMap::new();
-            for server in &config.config.mcp_servers {
-                match list_mcp_tools(&http_client, &storage, &agent_principal, &config.session_id, record.namespace.as_deref(), server).await {
-                    Ok(mcp_tools) => {
-                        let count = mcp_tools.len();
-                        for t in mcp_tools {
-                            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            if name.is_empty() { continue; }
-                            if let Some(first) = tool_server.get(name) {
-                                warn!(tool = %name, server = %server, kept = %first, "MCP tool name offered by two servers; calls go to the first");
-                                continue;
-                            }
-                            tool_server.insert(name.to_string(), server.clone());
-                            let description = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
-                            let input_schema = t.get("inputSchema")
-                                .or_else(|| t.get("input_schema"))
-                                .cloned()
-                                .unwrap_or_else(|| json!({"type": "object"}));
-                            all_tools.push(json!({
-                                "name": name,
-                                "description": description,
-                                "input_schema": input_schema,
-                            }));
-                        }
-                        info!(server = %server, count = count, "discovered MCP tools for LLM");
-                    }
-                    // A server named in its settings that no longer exists is a
-                    // settings error: the turn says so (RS-05). One that is merely
-                    // unreachable is skipped, and the turn goes on without it.
-                    Err(e) if e.starts_with("MCP server resource not found") => {
-                        return Err(RuntimeError::ResourceNotFound(format!(
-                            "this agent's tool server '{server}' does not exist (it was deleted or renamed); remove it from the agent's Settings or pick another"
-                        )));
-                    }
-                    Err(e) => warn!(server = %server, error = %e, "MCP tools/list failed — skipping"),
-                }
-            }
-
-            // Say, on the tool itself, what will happen if it is called.
-            //
-            // A sentence in the system prompt was not enough: the model kept
-            // deciding for itself that it lacked permission and telling the user
-            // to grant it manually, which can never work — the request a user
-            // approves is raised BY the call. Annotating the tool description is
-            // far harder to reason past, because the model reads it at the moment
-            // it is choosing the tool.
-            for t in all_tools.iter_mut() {
-                let Some(name) = t.get("name").and_then(|v| v.as_str()).map(str::to_string) else {
-                    continue;
-                };
-                let perm = flowr_mcp_core::tool_permission(
-                    &agent_principal, &config.session_id, &name, ceiling_for_hints.clone(),
-                ).await;
-                if let Some(hint) = perm.hint() {
-                    if let Some(d) = t.get_mut("description").and_then(|v| v.as_str()).map(str::to_string) {
-                        t["description"] = Value::String(format!("{d} {hint}"));
-                    } else {
-                        t["description"] = Value::String(hint.to_string());
-                    }
-                }
-            }
+            // The tools it may call, gathered beside the memory recall (above).
+            let (all_tools, tool_server) = offered.take().expect("tools gathered once")?;
             info!(total_tools = all_tools.len(), "tools available for LLM");
 
+            let stream_to = if config.config.output_schema.is_some() { None } else { Some(config.session_id.as_str()) };
             for _iter in 0..config.config.max_iterations {
                 if !state.should_continue { break; }
                 crate::token_stream::publish(&config.session_id, "step_start", "");
@@ -938,29 +879,17 @@ impl TaskHandler for AgentHandler {
                         &all_tools,
                         config.config.max_tokens,
                         config.config.temperature,
-                        Some(config.session_id.as_str()),
+                        // An answer that must match a schema is checked before anyone
+                        // sees it: it is sent whole once it passes (below), not streamed.
+                        stream_to,
                     ),
                 ).await?;
                 let llm_result = llm_result.map_err(llm_error)?;
 
-                // AC-17: what this turn has used so far.
-                if let Some(u) = llm_result.get("usage") {
-                    let n = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-                    turn_usage.0 += n("prompt_tokens");
-                    turn_usage.1 += n("completion_tokens");
-                }
-                // RT-3: each model call is in the decision log, beside the
-                // agent's tool calls (allowed by authorize_model above).
-                {
-                    let n = |k: &str| llm_result.get("usage").and_then(|u| u.get(k)).and_then(|v| v.as_u64());
-                    let used = match (n("prompt_tokens"), n("completion_tokens")) {
-                        (Some(i), Some(o)) => format!("{i} tokens in, {o} out"),
-                        _ => "tokens not reported by the model".to_string(),
-                    };
-                    flowr_policy::audit::event_decision(&agent_principal, "gateway:model", "Model", llm_resource,
-                        record.namespace.as_deref(), None, &flowr_policy::PolicyDecision::Allow,
-                        Some(&format!("model call {} · {used}", state.iteration + 1)));
-                }
+                // AC-17 / B3: what this call used, added to the turn, and in the
+                // decision log beside the agent's tool calls (RT-3).
+                let label = format!("model call {}", state.iteration + 1);
+                spent.note(&llm_result, &agent_principal, llm_resource, record.namespace.as_deref(), &label);
 
                 state.iteration += 1;
 
@@ -1034,6 +963,15 @@ impl TaskHandler for AgentHandler {
                             kind,
                             || async {
                                 info!(tool = %tool_name, "dispatching tool call");
+                                // Only a tool it was offered is called: a name the model made
+                                // up (or read somewhere) goes nowhere — never to a default server.
+                                let offered_tool = config.config.tool_flows.contains_key(tool_name)
+                                    || tool_server.contains_key(tool_name)
+                                    || config.config.tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some(tool_name));
+                                if !offered_tool {
+                                    warn!(tool = %tool_name, "the model called a tool it was not offered; not called");
+                                    return Err(format!("there is no tool named {tool_name}: call only the tools you were given, or answer without one"));
+                                }
                                 // Faithful tool part for the UI stream: the SDK protocol
                                 // needs the call id and its input, not just a name. Not
                                 // again when the call resumes after an approval.
@@ -1080,9 +1018,11 @@ impl TaskHandler for AgentHandler {
                                     // Execute via MCP, on the server that advertised this tool
                                     // (else the first server, as before, for tools the LLM names
                                     // without discovery having listed them).
-                                    let mcp_resource = tool_server.get(tool_name).map(|s| s.as_str())
-                                        .or_else(|| config.config.mcp_servers.first().map(|s| s.as_str()))
-                                        .unwrap_or("a3t/mcp_a3t_agent_flows");
+                                    // A tool declared inline in its config goes to its first server.
+                                    let Some(mcp_resource) = tool_server.get(tool_name).map(|s| s.as_str())
+                                        .or_else(|| config.config.mcp_servers.first().map(|s| s.as_str())) else {
+                                        return Err(format!("{tool_name} is not served by any of this agent's tool servers"));
+                                    };
                                     // E2 #3: build the agent's template ceiling from its
                                     // config — exposedTools = the tools it declares, enabledTools
                                     // = the instance-enabled subset. Threaded to site A so the
@@ -1396,10 +1336,11 @@ impl TaskHandler for AgentHandler {
                 &[], // no tools — forces prose
                 config.config.max_tokens,
                 config.config.temperature,
-                Some(config.session_id.as_str()),
+                if config.config.output_schema.is_some() { None } else { Some(config.session_id.as_str()) },
             )).await?;
             match forced {
                 Ok(res) => {
+                    spent.note(&res, &agent_principal, llm_resource, record.namespace.as_deref(), "model call (final answer)");
                     let content = res.get("content").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                     if !content.is_empty() {
                         state.messages.push(Message {
@@ -1423,22 +1364,103 @@ impl TaskHandler for AgentHandler {
             }
         }
 
+        // ── Phase 7c: THE OUTPUT SCHEMA (Q1) ──────────────
+        // The answer must be one JSON value that matches the agent's schema. A reply
+        // that doesn't is sent back with the errors, `output_retries` times; the
+        // answer is then that JSON alone. If none matches, the turn says so
+        // (`output_schema_failed`) and the core agent fails it after logging it.
+        let mut output: Option<Value> = None;
+        let mut output_check: Option<&'static str> = None;
+        let mut output_errors: Vec<String> = Vec::new();
+        if let Some(validator) = &output_validator {
+            let llm_resource = config.config.llm_resource.as_deref().unwrap_or("default-llm");
+            // The retries are not part of the conversation that is kept.
+            let keep = state.messages.len();
+            let mut retries = 0u32;
+            loop {
+                match super::output_schema::check(validator, state.agent_response.as_deref().unwrap_or_default()) {
+                    Ok(v) => {
+                        output = Some(v);
+                        output_check = Some(if retries == 0 { "passed" } else { "retried" });
+                        output_errors.clear();
+                        break;
+                    }
+                    Err(errs) => {
+                        output_errors = errs;
+                        if state.procedural_hit || retries >= config.config.output_retries {
+                            output_check = Some("failed");
+                            break;
+                        }
+                        retries += 1;
+                        state.messages.push(Message { role: "user".into(), content: super::output_schema::retry_message(&output_errors), tool_call_id: None, tool_calls: None });
+                        let call_prompt = state.system_prompt.clone();
+                        let (res, _) = swf_runtime::effects::effect(&format!("model/output/{retries}"), swf_runtime::effects::EffectKind::Read, || call_llm(
+                            &http_client, &storage, llm_resource, &call_prompt, &state.messages, &[],
+                            config.config.max_tokens, config.config.temperature, None,
+                        )).await?;
+                        match res {
+                            Ok(res) => {
+                                spent.note(&res, &agent_principal, llm_resource, record.namespace.as_deref(), &format!("model call (output retry {retries})"));
+                                let content = res.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                state.messages.push(Message { role: "assistant".into(), content: content.clone(), tool_call_id: None, tool_calls: None });
+                                state.agent_response = Some(content);
+                            }
+                            Err(e) => {
+                                output_errors.push(format!("the model failed when asked again: {e}"));
+                                output_check = Some("failed");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            state.messages.truncate(keep);
+            let said = match (output_check, retries) {
+                (Some("failed"), _) => format!("output schema: failed after {retries} retries · {}", output_errors.join("; ")),
+                (_, 0) => "output schema: passed".to_string(),
+                (_, n) => format!("output schema: passed after {n} retries"),
+            };
+            let decision = if output.is_some() { flowr_policy::PolicyDecision::Allow } else {
+                flowr_policy::PolicyDecision::Deny { reason: "the answer did not match the output schema".into(), policy_ids: vec!["output-schema".into()] }
+            };
+            flowr_policy::audit::event_decision(&agent_principal, "gateway:output", "Output", llm_resource,
+                record.namespace.as_deref(), None, &decision, Some(&said));
+            match &output {
+                Some(v) => {
+                    // The answer, and what the conversation keeps, is the JSON alone.
+                    let canonical = v.to_string();
+                    if let Some(last) = state.messages.iter_mut().rev().find(|m| m.role == "assistant" && m.tool_calls.is_none()) {
+                        last.content = canonical.clone();
+                    }
+                    crate::token_stream::publish(&config.session_id, "token", canonical.clone());
+                    state.agent_response = Some(canonical);
+                }
+                None => {
+                    stopped_reason = Some("output_schema_failed".to_string());
+                    state.agent_response = Some(format!(
+                        "The answer did not match this agent's output schema ({} tries): {}",
+                        retries + 1, output_errors.join("; ")));
+                }
+            }
+        }
+
         // ── Phase 8: STORE MEMORY ──────────────────────────
         // AC-17: tokens and time for this turn, per agent and environment.
         if let Some(sp) = &own {
-            crate::agent_space::record_usage(storage.as_ref(), &ctx.instance_id, sp, config.config.llm_resource.as_deref().unwrap_or_default(), turn_usage, turn_started.elapsed()).await;
+            crate::agent_space::record_usage(storage.as_ref(), &ctx.instance_id, sp, config.config.llm_resource.as_deref().unwrap_or_default(), (spent.prompt_tokens, spent.completion_tokens), turn_started.elapsed()).await;
         }
         ctx.context = state.to_context_value(&config);
         fire_before(ctx, "store_memory", "call:adb").await;
         // before_store: what is remembered of this turn (`reply`), or nothing (`skip`).
         let mut remembered = state.agent_response.clone().unwrap_or_default();
-        let mut skip_store = false;
+        // A turn whose answer failed its output schema leaves no memory of a reply.
+        let mut skip_store = output_check == Some("failed");
         if memory.is_some() {
             match run_hooks(&storage, ctx, &hooks, "before_store",
                 hook_input(&hook_agent, &hook_session, json!({ "message": config.message, "reply": remembered })), &["reply"]).await {
                 Ok((out, refused)) => {
                     if let Some(r) = out.get("reply").and_then(|v| v.as_str()) { remembered = r.to_string(); }
-                    skip_store = refused.is_some() || out.get("skip").and_then(|v| v.as_bool()).unwrap_or(false);
+                    skip_store = skip_store || refused.is_some() || out.get("skip").and_then(|v| v.as_bool()).unwrap_or(false);
                 }
                 Err(e) => warn!(error = %e, "before_store hook failed; the turn is remembered as it is"),
             }
@@ -1557,6 +1579,12 @@ impl TaskHandler for AgentHandler {
             "iterations": state.iteration,
             "procedural_hit": state.procedural_hit,
             "stopped_reason": stopped_reason,
+            // B3: tokens and cost of the turn's model calls.
+            "usage": spent.to_value(),
+            // Q1: with an output schema, the answer as JSON and how its check went.
+            "output": output,
+            "output_check": output_check,
+            "output_errors": output_errors,
         });
 
         // Terminal marker for any attached stream: lets the client finalize the
@@ -1757,6 +1785,59 @@ fn llm_error(e: String) -> RuntimeError {
     }
 }
 
+/// What a turn's model calls used (B3): tokens in and out, and the cost when the
+/// model or its resource's pricing says it.
+#[derive(Debug, Default)]
+struct Spent {
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cost_usd: f64,
+    /// Every call so far had a cost.
+    cost_known: bool,
+    calls: u32,
+}
+
+/// Tokens in, out and the cost (USD) of one model call, as far as it says them.
+/// A usage of all zeros is "not reported", not free.
+fn usage_of(res: &Value) -> (Option<u64>, Option<u64>, Option<f64>) {
+    let u = res.get("usage").filter(|u| u.is_object());
+    let n = |a: &str, b: &str| u.and_then(|u| u.get(a).or_else(|| u.get(b))).and_then(|v| v.as_u64());
+    let (i, o) = (n("prompt_tokens", "input_tokens"), n("completion_tokens", "output_tokens"));
+    let cost = u.and_then(|u| u.get("cost_usd").or_else(|| u.get("cost"))).and_then(|v| v.as_f64());
+    match (i, o, cost) {
+        (Some(0), Some(0), None) | (Some(0), None, None) | (None, Some(0), None) => (None, None, None),
+        other => other,
+    }
+}
+
+impl Spent {
+    /// Add one call, and log it beside the agent's tool calls (RT-3).
+    fn note(&mut self, res: &Value, agent: &flowr_mcp_core::Principal, llm: &str, project: Option<&str>, label: &str) {
+        let (i, o, cost) = usage_of(res);
+        self.cost_known = cost.is_some() && (self.calls == 0 || self.cost_known);
+        self.calls += 1;
+        self.prompt_tokens += i.unwrap_or(0);
+        self.completion_tokens += o.unwrap_or(0);
+        self.cost_usd += cost.unwrap_or(0.0);
+        let used = match (i, o) {
+            (Some(i), Some(o)) => format!("{i} tokens in, {o} out"),
+            _ => "tokens not reported by the model".to_string(),
+        };
+        let paid = match cost { Some(c) => format!(" · ${c:.4}"), None => String::new() };
+        flowr_policy::audit::event_decision(agent, "gateway:model", "Model", llm, project, None,
+            &flowr_policy::PolicyDecision::Allow, Some(&format!("{label} · {used}{paid}")));
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "cost_usd": if self.cost_known { json!((self.cost_usd * 1e6).round() / 1e6) } else { Value::Null },
+            "model_calls": self.calls,
+        })
+    }
+}
+
 /// `llm:call` on the model resource the turn will use. A model has no one to
 /// ask mid-turn, so `Ask` counts as a refusal (with its reason).
 async fn authorize_model(
@@ -1930,11 +2011,32 @@ async fn call_llm(
     }))
     }
     .await;
+    // B3: a model that reports tokens but no cost is priced from its resource
+    // (`pricing: {input_per_mtok, output_per_mtok}`, USD per million tokens).
+    let r = r.map(|mut v| { price(&mut v, resource.config.get("pricing")); v });
     flowr_metrics::observe_llm(provider, r.is_ok(), t.took(), r.as_ref().ok().and_then(|v| v.get("usage")));
     debug!(target: "flowr::llm", provider, model, ms = t.ms(), ok = r.is_ok(), "LLM call");
     r
 }
 
+
+/// Put `usage.cost_usd` on a model call's result from the resource's pricing,
+/// when the model said its tokens and not its cost.
+fn price(res: &mut Value, pricing: Option<&Value>) {
+    let Some(p) = pricing else { return };
+    let rate = |k: &str| p.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let (Some(rin), Some(rout)) = (rate("input_per_mtok"), rate("output_per_mtok")) else { return };
+    let Some(u) = res.get_mut("usage").and_then(|u| u.as_object_mut()) else { return };
+    if u.get("cost_usd").is_some_and(|c| !c.is_null()) {
+        return;
+    }
+    let n = |u: &serde_json::Map<String, Value>, a: &str, b: &str| u.get(a).or_else(|| u.get(b)).and_then(|v| v.as_u64()).unwrap_or(0);
+    let (i, o) = (n(u, "prompt_tokens", "input_tokens"), n(u, "completion_tokens", "output_tokens"));
+    if i + o == 0 {
+        return;
+    }
+    u.insert("cost_usd".into(), json!((i as f64 * rin + o as f64 * rout) / 1e6));
+}
 
 /// Reassembles an OpenAI-compatible streamed completion.
 ///
@@ -2469,6 +2571,116 @@ async fn call_mcp_tool(
     }
 }
 
+/// The tools a turn offers the model, and which MCP server serves each.
+///
+/// Only what the agent is bound to (Q2): its declared tools and tool flows, and
+/// the tools of its own MCP servers — narrowed to its `enabled_tools` when it has
+/// that list, and without the tools policy refuses it outright (calling one could
+/// only fail). Each remaining tool says on its description what a call will need
+/// (an approval, say), because the model reads that when it picks the tool.
+async fn gather_tools(
+    http_client: &reqwest::Client,
+    storage: &Arc<dyn StorageBackend>,
+    agent_principal: &flowr_mcp_core::Principal,
+    settings: &AgentSettings,
+    session_id: &str,
+    project: Option<&str>,
+    ceiling: serde_json::Map<String, Value>,
+) -> Result<(Vec<Value>, HashMap<String, String>)> {
+    let mut all_tools: Vec<Value> = settings.tools.clone();
+    for (tool_name, flow_ref) in &settings.tool_flows {
+        match storage.workflows().get(&flow_ref.namespace, &flow_ref.name).await {
+            Ok(record) => {
+                // The entry's own description and schema (TF-1), else the flow's.
+                let description = flow_ref.description.clone()
+                    .or_else(|| record.metadata.description.clone())
+                    .unwrap_or_else(|| format!("Execute workflow {}/{}", flow_ref.namespace, flow_ref.name));
+                let input_schema = if let Some(s) = flow_ref.schema.clone() { s } else { match record.parse() {
+                    Ok(swf) => match swf.input {
+                        Some(input) => input.schema.unwrap_or(json!({"type": "object"})),
+                        None => json!({"type": "object", "properties": {}, "description": "No input schema defined"}),
+                    },
+                    Err(_) => json!({"type": "object"}),
+                } };
+                all_tools.push(json!({ "name": tool_name, "description": description, "input_schema": input_schema }));
+                info!(tool = %tool_name, flow = %flow_ref.name, "registered tool_flow as LLM tool");
+            }
+            Err(e) => warn!(tool = %tool_name, flow = %flow_ref.name, error = %e, "failed to load tool_flow — skipping"),
+        }
+    }
+
+    // Tool calls the LLM makes for these names are dispatched to the server that
+    // advertised the tool (`tool_server`).
+    let mut tool_server: HashMap<String, String> = HashMap::new();
+    let mut listed: Vec<Value> = Vec::new();
+    for server in &settings.mcp_servers {
+        match list_mcp_tools(http_client, storage, agent_principal, session_id, project, server).await {
+            Ok(mcp_tools) => {
+                let count = mcp_tools.len();
+                for t in mcp_tools {
+                    let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    if name.is_empty() { continue; }
+                    if let Some(first) = tool_server.get(name) {
+                        warn!(tool = %name, server = %server, kept = %first, "MCP tool name offered by two servers; calls go to the first");
+                        continue;
+                    }
+                    tool_server.insert(name.to_string(), server.clone());
+                    let description = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                    let input_schema = t.get("inputSchema").or_else(|| t.get("input_schema")).cloned().unwrap_or_else(|| json!({"type": "object"}));
+                    listed.push(json!({ "name": name, "description": description, "input_schema": input_schema }));
+                }
+                info!(server = %server, count = count, "discovered MCP tools for LLM");
+            }
+            // A server named in its settings that no longer exists is a settings
+            // error: the turn says so (RS-05). One merely unreachable is skipped.
+            Err(e) if e.starts_with("MCP server resource not found") => {
+                return Err(RuntimeError::ResourceNotFound(format!(
+                    "this agent's tool server '{server}' does not exist (it was deleted or renamed); remove it from the agent's Settings or pick another"
+                )));
+            }
+            Err(e) => warn!(server = %server, error = %e, "MCP tools/list failed — skipping"),
+        }
+    }
+    // Its allow-list, when it has one: the rest are never offered.
+    let listed = narrow_to_enabled(listed, settings.enabled_tools.as_deref(), &mut tool_server);
+    all_tools.extend(listed);
+
+    // Say, on the tool itself, what will happen if it is called (a sentence in the
+    // system prompt was reasoned past; the description is read at the moment the
+    // tool is chosen). A tool policy refuses outright is not offered at all.
+    let mut offered = Vec::with_capacity(all_tools.len());
+    for mut t in all_tools {
+        let Some(name) = t.get("name").and_then(|v| v.as_str()).map(str::to_string) else { continue };
+        let perm = flowr_mcp_core::tool_permission(agent_principal, session_id, &name, ceiling.clone()).await;
+        if matches!(perm, flowr_mcp_core::ToolPermission::Denied) {
+            debug!(tool = %name, "not offered: policy refuses it");
+            tool_server.remove(&name);
+            continue;
+        }
+        if let Some(hint) = perm.hint() {
+            let d = t.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            t["description"] = Value::String(if d.is_empty() { hint.to_string() } else { format!("{d} {hint}") });
+        }
+        offered.push(t);
+    }
+    Ok((offered, tool_server))
+}
+
+/// The listed MCP tools an agent with an `enabled_tools` list may be offered: only
+/// those named in it (none, when it is empty). Without a list, all of them.
+fn narrow_to_enabled(listed: Vec<Value>, enabled: Option<&[String]>, tool_server: &mut HashMap<String, String>) -> Vec<Value> {
+    let Some(enabled) = enabled else { return listed };
+    listed
+        .into_iter()
+        .filter(|t| {
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let keep = enabled.iter().any(|e| e == name);
+            if !keep { tool_server.remove(name); }
+            keep
+        })
+        .collect()
+}
+
 /// List tools exposed by an MCP server (tools/list), so they can be advertised to the LLM.
 /// Local discovery is served in-process; remote servers use HTTP (E0.4c).
 async fn list_mcp_tools(
@@ -2501,7 +2713,17 @@ async fn list_mcp_tools(
     let payload = json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1});
 
     // ID-4: a server may show an agent only the tools it allows it.
-    let token = crate::agent_token::of_principal(caller)
+    let who = crate::agent_token::of_principal(caller);
+    // J5: a remote server's list, kept a minute per server and agent (and person),
+    // so a turn doesn't wait on a round trip for a list that rarely changes. The
+    // checks above still run every time.
+    let cache_key = format!("{resource_name}|{server_url}|{}|{}|{}",
+        who.as_ref().map(|w| w.0.as_str()).unwrap_or(caller.id()),
+        who.as_ref().and_then(|w| w.1.as_deref()).unwrap_or(""), project.unwrap_or(""));
+    if let Some(tools) = tool_list_cache::get(&cache_key) {
+        return Ok(tools);
+    }
+    let token = who
         .and_then(|(agent, person)| crate::agent_token::mint(&agent, person.as_deref(), project, &server_url).ok());
     let resp_json: Value = if flowr_mcp_core::streamable::is_streamable(&server_url) {
         flowr_mcp_core::streamable::request(client, &server_url, "tools/list", json!({}),
@@ -2518,12 +2740,39 @@ async fn list_mcp_tools(
         resp.json().await.map_err(|e| format!("MCP tools/list JSON error: {}", e))?
     };
 
+    if let Some(err) = resp_json.get("error") {
+        return Err(format!("MCP tools/list error: {err}"));
+    }
     let tools = resp_json.get("result")
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_array())
         .cloned()
         .unwrap_or_default();
+    tool_list_cache::put(cache_key, tools.clone());
     Ok(tools)
+}
+
+/// Remote MCP servers' tool lists, for a minute (J5).
+mod tool_list_cache {
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_secs(60);
+    static LISTS: LazyLock<Mutex<HashMap<String, (Instant, Vec<Value>)>>> = LazyLock::new(Default::default);
+
+    pub fn get(key: &str) -> Option<Vec<Value>> {
+        let held = LISTS.lock().ok()?;
+        held.get(key).filter(|(at, _)| at.elapsed() < TTL).map(|(_, t)| t.clone())
+    }
+
+    pub fn put(key: String, tools: Vec<Value>) {
+        if let Ok(mut held) = LISTS.lock() {
+            held.retain(|_, (at, _)| at.elapsed() < TTL);
+            held.insert(key, (Instant::now(), tools));
+        }
+    }
 }
 
 /// What a procedure flow's output says to the person: its `answer`, `reply`,
@@ -2881,5 +3130,54 @@ mod tests {
         let emitted = feed(&mut acc, &["", ": keep-alive", "event: ping", "data: ", "data: not-json"]);
         assert!(emitted.is_empty());
         assert_eq!(acc.finish()["content"], "");
+    }
+
+    #[test]
+    fn usage_counts_tokens_and_cost_and_zeros_are_not_reported() {
+        assert_eq!(usage_of(&json!({"usage": {"prompt_tokens": 1200, "completion_tokens": 80, "cost_usd": 0.0123}})), (Some(1200), Some(80), Some(0.0123)));
+        assert_eq!(usage_of(&json!({"usage": {"input_tokens": 10, "output_tokens": 2}})), (Some(10), Some(2), None));
+        assert_eq!(usage_of(&json!({"usage": {"prompt_tokens": 0, "completion_tokens": 0}})), (None, None, None), "the old wrapper's zeros");
+        assert_eq!(usage_of(&json!({"usage": null})), (None, None, None));
+    }
+
+    #[test]
+    fn a_turn_adds_up_its_calls_and_knows_its_cost_only_if_every_call_said_it() {
+        let p = flowr_mcp_core::Principal::human("u", vec![]);
+        let mut s = Spent::default();
+        s.note(&json!({"usage": {"prompt_tokens": 100, "completion_tokens": 10, "cost_usd": 0.001}}), &p, "m", None, "c1");
+        s.note(&json!({"usage": {"prompt_tokens": 50, "completion_tokens": 5, "cost_usd": 0.0005}}), &p, "m", None, "c2");
+        assert_eq!(s.to_value(), json!({"prompt_tokens": 150, "completion_tokens": 15, "cost_usd": 0.0015, "model_calls": 2}));
+        s.note(&json!({"usage": {"prompt_tokens": 1, "completion_tokens": 1}}), &p, "m", None, "c3");
+        assert_eq!(s.to_value()["cost_usd"], Value::Null, "a call without a cost makes the total unknown");
+    }
+
+    #[test]
+    fn a_resource_price_fills_a_missing_cost() {
+        let mut r = json!({"usage": {"prompt_tokens": 1_000_000, "completion_tokens": 100_000}});
+        price(&mut r, Some(&json!({"input_per_mtok": 3.0, "output_per_mtok": "15"})));
+        assert_eq!(r["usage"]["cost_usd"], json!(4.5));
+        let mut said = json!({"usage": {"prompt_tokens": 10, "completion_tokens": 1, "cost_usd": 0.5}});
+        price(&mut said, Some(&json!({"input_per_mtok": 3.0, "output_per_mtok": 15.0})));
+        assert_eq!(said["usage"]["cost_usd"], json!(0.5), "the model's own cost wins");
+    }
+
+    #[test]
+    fn only_enabled_tools_are_offered() {
+        let listed = vec![json!({"name": "ask_wiki_question"}), json!({"name": "read_wiki_contents"}), json!({"name": "delete_flow"})];
+        let mut servers: HashMap<String, String> = listed.iter().map(|t| (t["name"].as_str().unwrap().to_string(), "s".to_string())).collect();
+        let kept = narrow_to_enabled(listed.clone(), Some(&["ask_wiki_question".to_string()]), &mut servers);
+        assert_eq!(kept, vec![json!({"name": "ask_wiki_question"})]);
+        assert_eq!(servers.len(), 1, "a tool not offered is not routed either");
+        let mut all = HashMap::new();
+        assert_eq!(narrow_to_enabled(listed.clone(), None, &mut all).len(), 3, "no list: every tool of its servers");
+        assert!(narrow_to_enabled(listed, Some(&[]), &mut all).is_empty(), "an emptied list offers none");
+    }
+
+    #[test]
+    fn agents_default_to_a_low_temperature_and_two_output_retries() {
+        let s: AgentSettings = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(s.temperature, 0.2);
+        assert_eq!(s.output_retries, 2);
+        assert!(s.output_schema.is_none());
     }
 }

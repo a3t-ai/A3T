@@ -5,6 +5,7 @@
 //! - call:llm — LLM provider calls (OpenAI, Anthropic, Ollama)
 //! - call:adb — AQL agent memory on ADB (`call:clawdb` is an alias)
 //! - call:mcp — MCP server tool calls
+//! - call:a3t:expect — does an answer meet a test case (agent test sets)
 //! - call:registry — moving a namespace (the A3T project flows)
 //! - call:state:get/set/delete — state store operations
 //! - run:script — inline script execution (Lua, JS, Python)
@@ -13,12 +14,14 @@
 pub mod agent_memory;
 pub mod call_adb;
 pub mod call_agent;
+pub mod call_expect;
 pub mod call_lancedb;
 pub mod call_llm;
 pub mod call_rotate;
 pub mod events;
 pub mod call_registry;
 pub mod call_mcp;
+pub mod output_schema;
 pub mod run_script;
 pub mod run_workflow;
 pub mod state;
@@ -43,6 +46,7 @@ pub fn register_clawdflow_handlers(executor: &mut WorkflowExecutor) {
     executor.register_handler(Arc::new(call_rotate::RotateHandler));
     executor.register_handler(Arc::new(call_registry::RegistryHandler));
     executor.register_handler(Arc::new(call_agent::AgentHandler));
+    executor.register_handler(Arc::new(call_expect::ExpectHandler));
     executor.register_handler(Arc::new(events::EmitHandler));
     executor.register_handler(Arc::new(events::ListenHandler));
     // Last: with FLOWR_GATEWAY=pool it replaces the outbound handlers above.

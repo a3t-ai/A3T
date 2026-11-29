@@ -1020,7 +1020,8 @@ export async function execFlow(
   flowName: string,
   namespace: string,
   input: Record<string, any>,
-  opts: { maxPolls?: number; pollInterval?: number; silent?: boolean } = {},
+  /// `memoryBranch`: run it on that memory branch of the agents it calls (AC-6).
+  opts: { maxPolls?: number; pollInterval?: number; silent?: boolean; memoryBranch?: string } = {},
 ): Promise<{ ok: boolean; data?: any; error?: string }> {
   const maxPolls = opts.maxPolls ?? 20;
   const pollInterval = opts.pollInterval ?? 500;
@@ -1039,8 +1040,9 @@ export async function execFlow(
     }
   }
 
-  // A platform flow is a tool of an A3T agent: call it there.
-  const routed = a3tToolFor(actualFlowName, actualInput);
+  // A platform flow is a tool of an A3T agent: call it there (an agent tool runs
+  // on main, so a run on a memory branch goes to execute_flow, which carries it).
+  const routed = opts.memoryBranch ? null : a3tToolFor(actualFlowName, actualInput);
   if (routed) {
     const r = await agentTool(routed.agent, routed.tool, routed.args);
     if (!r.ok) {
@@ -1056,7 +1058,7 @@ export async function execFlow(
 
   try {
     // Step 1: Execute
-    const execRes = await mcpCall('execute_flow', { name: actualFlowName, namespace, input: actualInput });
+    const execRes = await mcpCall('execute_flow', { name: actualFlowName, namespace, input: actualInput, ...(opts.memoryBranch ? { memory_branch: opts.memoryBranch } : {}) });
     if (!execRes.ok) {
       end(span, false);
       const err = plainError(execRes.error ?? `Failed to execute ${flowName}`);

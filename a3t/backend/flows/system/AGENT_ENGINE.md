@@ -82,8 +82,10 @@ system_prompt: "You are a helpful assistant."
 llm_resource: <none>            # e.g. a3t/llm_a3t_austra; required in practice
 mcp_servers: []                 # e.g. [a3t/mcp_a3t_agent_flows]
 enabled_tools: <absent>         # absent = every tool of those servers; a list narrows it
-temperature: 0.7
+temperature: 0.2                # agents answer people and systems: steady by default
 max_iterations: 10
+output_schema: <absent>         # a JSON Schema: answers are one JSON value, checked (below)
+output_retries: 2               # a reply that doesn't match goes back with the errors this often
 memory_resource: a3t/db_a3t_adb   # null = no memory at all
 memory_namespace: default
 memory_config:
@@ -94,6 +96,25 @@ memory_config:
 knowledge:      {enabled: true, namespace: system-knowledge, attached: [], limit: 4, max_chars: 600}   # attached: the agent's semantic_spaces; resource: defaults to memory_resource
 tool_catalogue: {enabled: true, namespace: system-tools, limit: 6}                       # resource: defaults to memory_resource
 ```
+
+**Output schema.** With `output_schema`, the model is told to answer with one JSON
+value that matches it. Its reply is read as JSON (all of it, else a fenced block, else
+a `{…}` in the prose), and the first value that matches is the answer; nothing else
+reaches the caller. A reply that doesn't match goes back with the errors,
+`output_retries` times. If none matches, the turn is logged (`outcome
+output_schema_failed`, `output_check failed`) and the call fails with 422. The answer's
+JSON is also in the result as `output`; `output_check` is `passed`, `retried` or
+`failed`, and the decision log has one `Output` entry per checked turn.
+
+**Tokens and cost.** Every model call's tokens in and out, and its cost when the model
+says it (the Claude CLI does) or its resource has `pricing: {input_per_mtok,
+output_per_mtok}`, go to the decision log; the turn's totals are in its result
+(`usage`) and its `a3t_agent_turns` row (`tokens_in`, `tokens_out`, `cost_usd`).
+
+**Tools.** A turn offers only the agent's own tools: its tool flows and the tools of
+its MCP servers, narrowed to `enabled_tools` when it has that list, without those policy
+refuses outright. The catalogue hints name only those. A tool the model names that it
+was not offered is not called.
 
 Error handling and the turn log are not settings. They are steps of the core, and its
 `onError` is locked.

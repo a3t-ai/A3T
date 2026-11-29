@@ -42,18 +42,28 @@ AGENTS = [
                **{f"tool_a3t_agent_{a}": {"namespace": "a3t", "name": "flow_a3t_agent_control", "input": {"action": a},
                                           "description": f"Agent control plane: {a.replace('_', ' ')}."}
                   for a in ["create", "lineage", "relate", "compare", "merge", "evolve", "shares", "share", "unshare", "shared_with", "forget", "turns", "memory", "memory_put", "memory_forget", "memory_attach", "memory_detach", "block", "unblock"]},
-               "tool_a3t_agent_describe": {"namespace": "a3t", "name": "flow_a3t_agent_control", "input": {"action": "get"}, "description": "An agent's record, relation, endpoints and shares."}}},
+               "tool_a3t_agent_describe": {"namespace": "a3t", "name": "flow_a3t_agent_control", "input": {"action": "get"}, "description": "An agent's record, relation, endpoints and shares."},
+               # Its test sets (a3t/flow_a3t_agent_tests): saved questions with what the answer must be.
+               **{f"tool_a3t_agent_test_{a}": {"namespace": "a3t", "name": "flow_a3t_agent_tests", "input": {"action": a}, "description": d}
+                  for a, d in [("sets", "An agent's test sets: {id}."),
+                               ("save_set", "Make or replace a test set: {id, set_id?, name, cases: [{question, kind: exact|contains|json_schema|rubric, value?, schema?}]}."),
+                               ("delete_set", "Delete a test set: {id, set_id}."),
+                               ("run_case", "Run one case of a test set against the agent as it is now, check it and keep the result: {id, set_id, run_id, index, branch?}."),
+                               ("runs", "An agent's test results, newest first (a run is the rows with one run_id): {id, set_id?}.")]}}},
     {"id": "agent_a3t_templates", "name": "agent_a3t_templates", "prompt": "You manage templates: the code users' agents are made from.",
      "tools": crud("flow_a3t_templates", "template", ["list", "get", "create", "update", "delete"], True)},
     {"id": "agent_a3t_projects", "name": "agent_a3t_projects", "prompt": "You manage projects, orgs and their members, handles and users.",
      "tools": {**crud("flow_a3t_projects", "project", ["list", "create", "update", "delete", "move"], False),
                **crud("flow_a3t_orgs", "org", ["list", "create", "delete", "set_member", "remove_member", "set_quota", "set_runtime"], False),
                **crud("flow_a3t_profile", "profile", ["get", "claim"], False),
+               "tool_a3t_profile_rename": {"namespace": "a3t", "name": "flow_a3t_profile", "input": {"action": "rename"}, "description": "Change your handle; every personal project moves with it (a preview unless dry_run is false)."},
+               "tool_a3t_onboarding_start": {"namespace": "a3t", "name": "flow_a3t_onboarding", "input": {"action": "start"}, "description": "First run after sign-in: a handle for anyone without one, and the personal demo project for someone new."},
+               "tool_a3t_onboarding_get": {"namespace": "a3t", "name": "flow_a3t_onboarding", "input": {"action": "get"}, "description": "Your onboarding: handle, demo project and step."},
                **crud("flow_a3t_users", "user", ["list", "get", "create", "update", "delete", "change"], True)}},
     {"id": "agent_a3t_resources", "name": "agent_a3t_resources", "prompt": "You manage resources (models, databases, MCP servers, secrets) and settings.",
      "tools": {**crud("flow_a3t_resources", "resource", ["list", "get", "create", "update", "delete"], True),
                **crud("flow_a3t_settings", "setting", ["list", "get", "set", "delete"], True),
-               "tool_a3t_resource_test": direct("a3t", "flow_a3t_resource_test", "Check that a resource answers.")}},
+               "tool_a3t_resource_test": {"namespace": "a3t", "name": "flow_a3t_resource_test", "description": "Check that a resource answers: { test_type: llm|db|adb|mcp|mcp_call|secret, resource, … } (the flow reads it as .input).", "wrap": "input"}}},
     {"id": "agent_a3t_runtime", "name": "agent_a3t_runtime", "prompt": "You manage where agents run: canvases, flow releases, publishing and cloning.",
      "tools": {**crud("flow_a3t_canvas", "canvas", ["list", "get", "create", "update", "delete", "events"], True),
                **crud("flow_a3t_releases", "release", ["versions", "activate"], False),
@@ -87,7 +97,8 @@ flow = f"""document:
   dsl: '1.0.3'
   namespace: system
   name: flow_system_agents_install
-  version: '1.0.4'
+  version: '1.0.13'
+  title: Install the A3T agents
   metadata:
     description: >
       Creates or updates the A3T agents (plan "A3T control plane as A3T agents"):

@@ -34,6 +34,7 @@
   import SubmenuToggle from '$lib/components/shared/SubmenuToggle.svelte';
   import NewButton from '$lib/components/shared/NewButton.svelte';
   import { execFlow, mcpCall, canvasApi, agentTool } from '$lib/services/api';
+  import { apiBase } from '$lib/components/agent/agentApi';
   import { serverRef } from '$lib/services/mcpTools';
   import { readTemplate } from '$lib/components/templates/templateSpec';
   import { navigateTo, navigateToDetail, getActivePanel, openInStudio } from '$lib/stores/panels.svelte.ts';
@@ -131,6 +132,33 @@
     }
   }
 
+  /// Instructions to start from, made from its template: the template's own
+  /// prompt when it has a plain one, else its name and what the template is for.
+  /// A new agent never starts with none (it would answer as nothing in particular).
+  function starterInstructions(): string {
+    const t = templates.find((x) => x.id === newAgent.template_id);
+    const own = String((t ? templateConfig(t.spec_yaml) : {}).system_prompt ?? '').trim();
+    if (own && !own.includes('${')) return own;
+    const name = agentName(newAgent.namespace, newAgent.name) || newAgent.name.trim() || 'this agent';
+    const what = String(newTplFacts.summary || newTplFacts.description || '').trim().replace(/\s+/g, ' ');
+    return [
+      `You are ${name}, an AI agent${t ? ` made from the ${t.name} template` : ''}.`,
+      what ? `What you are for: ${what}` : 'You answer the questions your callers send you, within your purpose.',
+      '',
+      'How you answer:',
+      '- Stay within your purpose. For anything else, say in one sentence that you can\'t help with that here.',
+      '- Be brief and accurate. If you don\'t know or can\'t check something, say so; never guess.',
+      '- Use a tool only when the question needs one, and only the tools you are given.',
+    ].join('\n');
+  }
+  // The starter follows the template and name until the instructions are edited.
+  $effect(() => {
+    if (!creatingNew || promptEdited) return;
+    void newAgent.template_id; void newAgent.name; void newAgent.namespace; void templates.length;
+    const text = starterInstructions();
+    untrack(() => { if (newAgent.system_prompt !== text) newAgent.system_prompt = text; });
+  });
+
   // When true, the slide-in panel is creating a not-yet-persisted agent. The
   // same panel serves both editing and creation; `agent` reflects the draft
   // (from newAgent) in create mode so the tree header updates as you type.
@@ -155,7 +183,10 @@
     name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
     mode: 'session', target: '', ep_path: '',
     llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [] as string[], enabled_tools: null as string[] | null,
+    system_prompt: '', temperature: 0.2,
   });
+  /// The instructions were written by hand: a template or name change no longer refills them.
+  let promptEdited = $state(false);
   let creating = $state(false);
   const newTplFacts = $derived(readTemplate(templates.find((t) => t.id === newAgent.template_id)?.spec_yaml));
 
@@ -164,7 +195,9 @@
     newAgent = {
       name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
       mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null,
+      system_prompt: '', temperature: 0.2,
     };
+    promptEdited = false;
     creatingNew = true;
     propNode = 'identity';
     makeKind = null;
@@ -175,8 +208,10 @@
   const agentSteps = $derived.by((): WizardStep[] => creatingNew ? [
     { id: 'identity', label: 'Template & name', hint: 'The template it is built from, its name, and the project it lives in', ok: !!agentName(newAgent.namespace, newAgent.name) && !!newAgent.namespace && !!newAgent.template_id,
       need: !newAgent.template_id ? 'Pick a template.' : !newAgent.name.trim() ? 'Name the agent.' : 'Pick a project.' },
+    { id: 'instructions', label: 'Instructions', hint: 'What it is told at the start of every conversation: its job, its limits, its tone. A starter from its template is filled in.',
+      ok: !!newAgent.system_prompt.trim(), need: 'Write its instructions.' },
     { id: 'behaviour', label: 'Model & tools', hint: 'The model it thinks with, the tools it may call, and whether it remembers' },
-    { id: 'serving', label: "How it's started", hint: 'Its endpoint and the flow that serves it — the template\'s choice is filled in' },
+    { id: 'serving', label: "How it's started", hint: 'How apps call it (POST /chat), its event webhook, and the flow that serves it' },
     { id: 'review', label: 'Review', hint: 'Check it, then create it. It is not deployed until you deploy it.' },
   ] : treeNodes.map((n) => ({ id: n.id, label: n.label, icon: n.icon, hint: AGENT_HINTS[n.id] })));
   const AGENT_HINTS: Record<string, string> = {
@@ -273,6 +308,15 @@
       const f = await mcpCall('list_flows', { namespace: ns });
       for (const w of (f.data?.workflows ?? [])) fl.push({ value: `${w.namespace ?? ns}/${w.name}`, label: `${w.namespace ?? ns}/${w.name}` });
     }
+    // The platform's own models, tool servers and agent flows: every agent may use
+    // them, though only platform admins can list the platform's namespace. Listed
+    // by name, so a valid platform resource never shows as "(unregistered)".
+    const pc = await mcpCall('list_platform_choices', {});
+    if (pc.ok && pc.data && typeof pc.data === 'object') {
+      for (const m of (pc.data.models ?? [])) llm.push({ value: m.ref, label: `${m.name} (${m.type}) · platform` });
+      for (const m of (pc.data.tool_servers ?? [])) mcp.push({ value: m.ref, label: `${m.name} · platform` });
+      for (const w of (pc.data.flows ?? [])) fl.push({ value: w.ref, label: w.title ? `${w.title} — ${w.ref}` : w.ref });
+    }
     // One entry per reference: projects can list the same shared resource.
     const once = (xs: { value: string; label: string }[]) => [...new Map(xs.map((x) => [x.value, x])).values()];
     llmResources = once(llm); mcpResources = once(mcp); flowOptions = once(fl);
@@ -319,7 +363,7 @@
       id, name: newAgent.name, project: newAgent.namespace,
       from: { kind: 'template', id: newAgent.template_id, version: newAgent.template_version },
       mode: 'template', agent_mode: newAgent.mode,
-      values: { ...vars, llm_resource: newAgent.llm },
+      values: { ...vars, llm_resource: newAgent.llm, system_prompt: newAgent.system_prompt.trim() || starterInstructions(), temperature: Number(newAgent.temperature) },
       resource_bindings: { llm: newAgent.llm },
     });
     if (res.ok) {
@@ -335,7 +379,8 @@
         await loadTriggerOptions();
       }
       creatingNew = false;
-      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null };
+      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null, system_prompt: '', temperature: 0.2 };
+      promptEdited = false;
       await loadAgents();
       keepNewKey(res.data);
       selectAgent(id);
@@ -490,7 +535,7 @@
 
   /// What Configure and Settings edit: its model, instructions, tools, memory,
   /// name and description (and, kept as they are, the settings the Studio owns).
-  let bindings = $state<any>({ name: '', description: '', environment: '', mode: 'session', llm: '', target: '', ep_path: '', mcp_servers: [], system_prompt: '', max_iterations: 10, temperature: 0.7 });
+  let bindings = $state<any>({ name: '', description: '', environment: '', mode: 'session', llm: '', target: '', ep_path: '', mcp_servers: [], system_prompt: '', max_iterations: 10, temperature: 0.2, output_schema: '', output_retries: 2 });
   /// The saved bindings, to tell edits apart.
   let savedBindings = $state('');
   const bindDirty = $derived(!!savedBindings && JSON.stringify($state.snapshot(bindings)) !== savedBindings);
@@ -517,7 +562,10 @@
       llm,
       system_prompt: vars.system_prompt ?? String(tpl.system_prompt ?? '').trim(),
       max_iterations: vars.max_iterations ?? tpl.max_iterations ?? 10,
-      temperature: vars.temperature ?? tpl.temperature ?? 0.7,
+      temperature: vars.temperature ?? tpl.temperature ?? 0.2,
+      // Its output schema, as JSON text to edit ('' = it answers in text).
+      output_schema: vars.output_schema == null ? '' : typeof vars.output_schema === 'string' ? vars.output_schema : JSON.stringify(vars.output_schema, null, 2),
+      output_retries: vars.output_retries ?? 2,
       mcp_servers: mcp,
       target: vars.target ?? '',
       ep_path: vars.ep_path ?? '',
@@ -581,6 +629,11 @@
     vars.system_prompt = bindings.system_prompt;
     vars.max_iterations = Number(bindings.max_iterations);
     vars.temperature = Number(bindings.temperature);
+    const schema = String(bindings.output_schema ?? '').trim();
+    if (schema) {
+      try { vars.output_schema = JSON.parse(schema); } catch { savingBind = false; saveBindMsg = 'The output schema is not JSON.'; return; }
+      vars.output_retries = Number(bindings.output_retries ?? 2);
+    } else { delete vars.output_schema; delete vars.output_retries; }
     vars.mcp_servers = bindings.mcp_servers;
     vars.target = bindings.target;
     vars.ep_path = bindings.ep_path;
@@ -767,6 +820,15 @@
                 </select>
               </label>
               <p class="pf-hint">To start from an agent you already have, open it and clone or fork it.</p>
+              {:else if propNode === 'instructions'}
+              <label class="cf-field full"><span>Instructions</span>
+                <textarea class="cf-prompt" rows="12" bind:value={newAgent.system_prompt} oninput={() => (promptEdited = true)} placeholder="You are … You answer …"></textarea>
+              </label>
+              <p class="pf-hint">Say what it is for, whom it answers, and what it must not do. It follows these on every call; you can change them later in Build › Model & tools.
+                {#if promptEdited}<button class="link" type="button" onclick={() => { promptEdited = false; }}>Start again from the template</button>{/if}</p>
+              <label class="cf-field"><span>Temperature</span>
+                <input type="number" min="0" max="1" step="0.1" bind:value={newAgent.temperature} />
+                <small class="cf-name">0 = the same answer each time · 1 = varied. 0.2 suits support and operations.</small></label>
               {:else if propNode === 'behaviour'}
               <label class="cf-field"><span>Model</span>
                 <ResourceSelect value={newAgent.llm} options={llmResources} placeholder="— choose a model —" onchange={(v) => newAgent.llm = v} />
@@ -784,10 +846,15 @@
               <label class="cf-check cf-mem"><input type="checkbox" checked={newAgent.mode === 'persistent'} onchange={(e) => (newAgent.mode = (e.currentTarget as HTMLInputElement).checked ? 'persistent' : 'session')} />
                 <span><b>Remembers across conversations</b><small>Off: it starts fresh each conversation.</small></span></label>
               {:else if propNode === 'serving'}
-              <label class="cf-field"><span>Endpoint</span>
+              <div class="cf-call">
+                <b>How apps talk to it</b>
+                <span class="mono">POST {apiBase()}/chat</span>
+                <span>with <span class="mono">{`{"session_id": "${agentName(newAgent.namespace, newAgent.name) || '<its id>'}:<conversation>", "message": "…"}`}</span> and one of its keys. The answer streams back. Its Overview has the code; its Keys tab makes keys.</span>
+              </div>
+              <label class="cf-field"><span>Event webhook</span>
                 <ResourceSelect value={newAgent.ep_path} options={triggerOptions} placeholder="A new one, made for it" allowNew={false} onchange={(v) => newAgent.ep_path = v} />
               </label>
-              <p class="pf-hint">Callers send messages here. Leave it as is and it gets its own: <span class="mono">POST /webhook/agent/&lt;its id&gt;/chat</span>.</p>
+              <p class="pf-hint">For events from other systems: a POST to <span class="mono">/webhook/agent/&lt;its id&gt;/chat</span> (or the one picked) starts a run and returns its run id, not the answer. For answers, apps use <span class="mono">POST /chat</span> above.</p>
               <label class="cf-field"><span>Served by</span>
                 <ResourceSelect value={newAgent.target} options={flowOptions} placeholder="— choose a flow —" onchange={(v) => newAgent.target = v} />
               </label>
@@ -797,10 +864,12 @@
                 <dt>Template</dt><dd>{templateChoices.find((t) => t.id === newAgent.template_id)?.name ?? '—'} v{newAgent.template_version}</dd>
                 <dt>Name</dt><dd class="mono">{agentName(newAgent.namespace, newAgent.name) || '—'}</dd>
                 <dt>Project</dt><dd class="mono">{newAgent.namespace}</dd>
-                <dt>Model</dt><dd class="mono">{newAgent.llm || '—'}</dd>
+                <dt>Instructions</dt><dd class="cf-clip">{newAgent.system_prompt.trim().split('\n')[0] || '—'}</dd>
+                <dt>Model</dt><dd class="mono">{llmResources.find((o) => o.value === newAgent.llm)?.label ?? (newAgent.llm || '—')}, temperature {newAgent.temperature}</dd>
                 <dt>Tools</dt><dd>{newAgent.mcp_servers.length ? newAgent.mcp_servers.map((m) => m.split('/').pop()).join(', ') : 'none'}</dd>
                 <dt>Memory</dt><dd>{newAgent.mode === 'persistent' ? 'remembers across conversations' : 'starts fresh each conversation'}</dd>
-                <dt>Endpoint</dt><dd class="mono">{newAgent.ep_path || 'a new one, made for it'}</dd>
+                <dt>Called on</dt><dd class="mono">POST /chat · session {agentName(newAgent.namespace, newAgent.name) || '—'}:&lt;conversation&gt;</dd>
+                <dt>Event webhook</dt><dd class="mono">{newAgent.ep_path || `/webhook/agent/${agentName(newAgent.namespace, newAgent.name) || '<its id>'}/chat`}</dd>
               </dl>
               <p class="pf-hint">It is created as a draft: it answers on its endpoint through the shared runtime. Deploy it from its Deploy tab.</p>
               {/if}
@@ -991,6 +1060,10 @@
   .cf-review { display: grid; grid-template-columns: 110px 1fr; gap: 9px 14px; margin: 0; font-size: 13px; }
   .cf-review dt { color: var(--text-3); }
   .cf-review dd { margin: 0; color: var(--text-1); }
+  .cf-call { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-surface); font-size: 13px; color: var(--text-2); }
+  .cf-call b { color: var(--text-1); font-weight: 600; }
+  .cf-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cf-prompt { width: 100%; font: 13px/1.5 var(--font-sans); resize: vertical; }
   .dep-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; font-size: 13px; color: var(--text-2); }
   .dep-pick { flex: 1 1 260px; width: auto; }
   .mono { font-family: var(--font-mono); }

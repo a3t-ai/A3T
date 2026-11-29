@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_agent
-  version: '4.7.2'
+  version: '4.8.0'
   title: Chat agent
   metadata:
     description: >
@@ -15,7 +15,10 @@ document:
       them), never widen them, and may not swap its model; a request that asks
       for more is refused (403). Every chat sends ui_context: the org, project,
       app, open item and recent work (FlowR settles the org from the project and
-      remembers it, user_context.rs). With a document open in it (text or
+      remembers it, user_context.rs). An agent runs with its own instructions
+      (a plain starter from its name if it has none, never the assistant's), only
+      its own tool servers (none by default), temperature 0.2 unless set, its own
+      semantic spaces (not the platform docs), and its output schema if it has one. With a document open in it (text or
       draft_text), propose_edit is allowed too: it stores nothing. A blocked agent (status blocked) refuses the call. Its hooks
       (values.hooks: {<phase>: ["<project>/<flow>"]}) run inside the turn, in the engine. Input: { message, session_id, llm_resource?, enabled_tools?,
       mcp_servers?, context?, ui_context? }. Output: the core agent's.
@@ -61,7 +64,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: a3t/tmpl_a3t_agent
-                      version: 4.7.2
+                      version: 4.8.0
                       run_id: '${ (($workflow // {}).id // "") | tostring }'
                       principal: '${ (($context._principal // {}).user // "") | tostring }'
                       step: load_agent
@@ -113,7 +116,9 @@ do:
   # own permissions gate every server and tool.
   - ceiling:
       set:
-        _max_mcp: '${ if $context._row != null then ($context._vars.mcp_servers // ["a3t/mcp_a3t_agent_flows"]) else null end }'
+        # An agent reaches only the tool servers it is bound to: none by default
+        # (UAT Q2 — an agent with none was handed the platform's 70 tools).
+        _max_mcp: '${ if $context._row != null then (($context._vars.mcp_servers // []) | if type == "array" then . else [] end) else null end }'
         _max_tools: >-
           ${ if $context._row != null and ($context._vars.enabled_tools | type) == "array"
              then ($context._vars.enabled_tools + (if (($context._in.ui_context // {}) | (.text // .draft_text)) != null then ["propose_edit"] else [] end))
@@ -141,22 +146,52 @@ do:
                   ] | join("; "))
                + ". A call may narrow an agent's reach, never widen it; change the agent to give it more." }
 
+  # An agent's instructions: its own. One saved with none gets a plain starter
+  # from its name and description — never the A3T assistant's (UAT J1: such an
+  # agent answered as the platform assistant).
+  - instructions:
+      set:
+        _prompt: >-
+          ${ ([$context._vars.system_prompt, $context._vars.instructions] | map(select(type == "string" and (gsub("\\s"; "") | length) > 0)) | .[0])
+             // (if $context._row != null then
+                  "You are " + (($context._row.name // $context._agent_id) | tostring) + ", an AI agent."
+                  + (if (($context._vars.description // "") | tostring | length) > 0 then " " + ($context._vars.description | tostring) else "" end)
+                  + "\n\nAnswer only what you are asked, briefly and accurately. Use only the tools you are given, and only when the question needs one; if you don't know, say so rather than guess."
+                else
+                  "You are the A3T assistant, inside the A3T console. A3T runs AI agents: templates are their code (CNCF Serverless Workflow flows on the FlowR engine), agents are templates with their own values, released and called by other apps over REST, MCP or A2A. Their memory is ADB.\n\nHelp the user build, inspect and operate agents, flows, triggers and resources. Use your tools to read the real state instead of guessing. Propose changes to flows as YAML for the user to review rather than saving behind their back, unless they ask you to. Be concise."
+                end) }
+        # Its output schema (Output): saved as JSON text or as an object.
+        _schema: >-
+          ${ ($context._vars.output_schema // null)
+             | if type == "string" then (if (gsub("\\s"; "") | length) > 0 then (try fromjson catch null) else null end)
+               elif type == "object" or type == "boolean" then . else null end }
+      export:
+        as: '${ $context + . }'
+
   - config:
       set:
         _cfg: >-
           ${ {
-              system_prompt: ($context._vars.system_prompt // $context._vars.instructions
-                // "You are the A3T assistant, inside the A3T console. A3T runs AI agents: templates are their code (CNCF Serverless Workflow flows on the FlowR engine), agents are templates with their own values, released and called by other apps over REST, MCP or A2A. Their memory is ADB.\n\nHelp the user build, inspect and operate agents, flows, triggers and resources. Use your tools to read the real state instead of guessing. Propose changes to flows as YAML for the user to review rather than saving behind their back, unless they ask you to. Be concise."),
+              system_prompt: $context._prompt,
               llm_resource: ($context._own_llm // $context._in.llm_resource // "a3t/llm_a3t_claude_cli_max"),
               mcp_servers: ($context._in.mcp_servers // $context._max_mcp // ["a3t/mcp_a3t_agent_flows"]),
-              temperature: ($context._vars.temperature // 0.4),
+              # Agents answer at 0.2 unless they say otherwise (UAT J6); the assistant at 0.4.
+              temperature: ($context._vars.temperature // (if $context._row != null then 0.2 else 0.4 end)),
               max_iterations: ($context._vars.max_iterations // 10),
               memory_namespace: ($context._space // $context._agent_id // "a3t-assistant")
             }
             + (if (($context._vars.hooks // {}) | type) == "object" and (($context._vars.hooks // {}) | length) > 0
                then {hooks: ($context._vars.hooks | with_entries(.value |= ((. // []) | map(tostring) | map(select(contains("/"))))))} else {} end)
             + (if (($context._vars.tool_flows // {}) | length) > 0 then {tool_flows: $context._vars.tool_flows} else {} end)
-            + (if (($context._vars.semantic_spaces // []) | length) > 0 then {knowledge: {attached: ($context._vars.semantic_spaces | map(tostring))}} else {} end)
+            # A user's agent reads its own semantic spaces, not the platform docs (those
+            # are the platform agents' reference, e.g. agent_a3t_assistant): namespace ""
+            # switches the shared one off.
+            + (if $context._row != null and ((($context._row.namespace // "") | tostring) as $n | any(["a3t", "system"][]; . == $n) | not)
+               then {knowledge: {namespace: "", attached: (($context._vars.semantic_spaces // []) | map(tostring))}}
+               elif (($context._vars.semantic_spaces // []) | length) > 0 then {knowledge: {attached: ($context._vars.semantic_spaces | map(tostring))}}
+               else {} end)
+            + (if $context._schema != null then {output_schema: $context._schema} else {} end)
+            + (if ($context._vars.output_retries | type) == "number" then {output_retries: $context._vars.output_retries} else {} end)
             + (if ($context._in.enabled_tools | type) == "array" then {enabled_tools: $context._in.enabled_tools}
                elif $context._max_tools != null then {enabled_tools: $context._max_tools}
                else {} end)

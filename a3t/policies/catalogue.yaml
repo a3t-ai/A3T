@@ -98,7 +98,7 @@ permissions:
   # ── Resources ──
   - id: resources.read
     label: See resources and their tools
-    tools: [list_resources, get_resource, list_mcp_tools, list_resource_types]
+    tools: [list_resources, get_resource, list_mcp_tools, list_resource_types, list_platform_choices]
   - id: resources.run
     label: Query a database resource
     tools: [query_resource]

@@ -24,6 +24,7 @@
   const inRange = $derived((turns ?? []).filter((t) => Date.parse(t.at) >= since));
   const failed = (t: Turn) => !!t.outcome && t.outcome !== 'answered' && t.outcome !== 'null';
   const ms = (t: Turn) => Number(t.duration_ms) || 0;
+  const priced = (t: Turn) => t.cost_usd !== undefined && t.cost_usd !== '' && Number.isFinite(Number(t.cost_usd));
 
   const stats = $derived.by(() => {
     const n = inRange.length;
@@ -36,6 +37,15 @@
       tools: inRange.reduce((a, t) => a + (Number(t.tool_calls) || 0), 0),
       steps: n ? inRange.reduce((a, t) => a + (Number(t.iterations) || 0), 0) / n : 0,
       degraded: inRange.filter((t) => t.degraded).length,
+      // B3: tokens and cost (a turn whose model said no cost counts as unpriced).
+      tokIn: inRange.reduce((a, t) => a + (Number(t.tokens_in) || 0), 0),
+      tokOut: inRange.reduce((a, t) => a + (Number(t.tokens_out) || 0), 0),
+      cost: inRange.reduce((a, t) => a + (priced(t) ? Number(t.cost_usd) : 0), 0),
+      priced: inRange.filter(priced).length,
+      // Q1: answers checked against its output schema.
+      checked: inRange.filter((t) => !!t.output_check).length,
+      schemaFailed: inRange.filter((t) => t.output_check === 'failed').length,
+      retried: inRange.filter((t) => t.output_check === 'retried').length,
       convs: new Set(inRange.map((t) => t.session_id)).size,
       last: inRange.length ? inRange[inRange.length - 1].at : null,
     };
@@ -80,6 +90,9 @@
     tip = { x: e.clientX - r.left, y: e.clientY - r.top, lines };
   }
   const recent = $derived([...inRange].reverse().slice(0, 50));
+  const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+  const usd = (n: number) => (n === 0 ? '$0' : n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
+  const turnCost = (t: Turn) => (priced(t) ? usd(Number(t.cost_usd)) : '—');
   const conv = (s: string) => s.split(':').slice(1).join(':') || s;
 </script>
 
@@ -98,6 +111,11 @@
       <div class="hero" class:bad={stats.failed > 0}><span class="v">{(stats.failRate * 100).toFixed(stats.failRate && stats.failRate < 0.1 ? 1 : 0)}%</span><span class="k">failed</span><span class="s">{stats.failed} of {stats.n}{stats.degraded ? ` · ${stats.degraded} degraded` : ''}</span></div>
       <div class="hero"><span class="v">{stats.n ? dur(stats.avg) : '—'}</span><span class="k">average turn</span><span class="s">p95 {stats.n ? dur(stats.p95) : '—'}</span></div>
       <div class="hero"><span class="v">{stats.tools}</span><span class="k">tool calls</span><span class="s">{stats.steps.toFixed(1)} steps a turn</span></div>
+      <div class="hero"><span class="v">{stats.tokIn + stats.tokOut ? tok(stats.tokIn + stats.tokOut) : '—'}</span><span class="k">tokens</span><span class="s">{stats.tokIn + stats.tokOut ? `${tok(stats.tokIn)} in · ${tok(stats.tokOut)} out` : 'not reported by its model'}</span></div>
+      <div class="hero"><span class="v">{stats.priced ? usd(stats.cost) : '—'}</span><span class="k">cost</span><span class="s">{stats.priced ? `${usd(stats.cost / stats.priced)} a turn${stats.priced < stats.n ? ` · ${stats.n - stats.priced} unpriced` : ''}` : 'no turn priced yet'}</span></div>
+      {#if stats.checked}
+        <div class="hero" class:bad={stats.schemaFailed > 0}><span class="v">{stats.checked - stats.schemaFailed}/{stats.checked}</span><span class="k">matched its output schema</span><span class="s">{stats.retried} after a retry · {stats.schemaFailed} failed</span></div>
+      {/if}
       <div class="hero"><span class="v">{stats.last ? ago(stats.last) : '—'}</span><span class="k">last answer</span><span class="s">{stats.last ? new Date(stats.last).toLocaleString() : 'none in this period'}</span></div>
     </div>
 
@@ -118,7 +136,7 @@
               {@const w = Math.max(2, bw * 0.7)}
               {#if b.ok}<rect class="ok" x={x} y={yOf(b.ok, niceMax)} width={w} height={yOf(0, niceMax) - yOf(b.ok, niceMax)} rx={Math.min(4, w / 2)} />{/if}
               {#if b.bad}<rect class="bad" x={x} y={yOf(b.ok + b.bad, niceMax)} width={w} height={Math.max(1, yOf(b.ok, niceMax) - yOf(b.ok + b.bad, niceMax) - (b.ok ? 2 : 0))} rx={Math.min(4, w / 2)} />{/if}
-              <rect class="hit" x={PAD.l + i * bw} y={PAD.t} width={bw} height={H - PAD.t - PAD.b}
+              <rect class="hit" role="presentation" x={PAD.l + i * bw} y={PAD.t} width={bw} height={H - PAD.t - PAD.b}
                 onmousemove={(e) => show(e, [label(b.t), `${b.ok + b.bad} turn${b.ok + b.bad === 1 ? '' : 's'}`, `${b.bad} failed`])} />
             {/each}
             <line class="base" x1={PAD.l} x2={W - PAD.r} y1={yOf(0, niceMax)} y2={yOf(0, niceMax)} />
@@ -144,8 +162,8 @@
             {#if inRange.length > 1}<polyline class="trace" points={inRange.map((t, i) => `${dx(i)},${dy(ms(t))}`).join(' ')} />{/if}
             {#each inRange as t, i (t.at + i)}
               <circle class:bad={failed(t)} class="pt" cx={dx(i)} cy={dy(ms(t))} r="4" />
-              <circle class="hit" cx={dx(i)} cy={dy(ms(t))} r="10"
-                onmousemove={(e) => show(e, [new Date(t.at).toLocaleString(), `${dur(ms(t))} · ${t.outcome || 'answered'}`, `conversation ${conv(t.session_id)}`, `${t.iterations || 0} steps · ${t.tool_calls || 0} tool calls`])} />
+              <circle class="hit" role="presentation" cx={dx(i)} cy={dy(ms(t))} r="10"
+                onmousemove={(e) => show(e, [new Date(t.at).toLocaleString(), `${dur(ms(t))} · ${t.outcome || 'answered'}`, `conversation ${conv(t.session_id)}`, `${t.iterations || 0} steps · ${t.tool_calls || 0} tool calls`, `${tok(Number(t.tokens_in) || 0)} in · ${tok(Number(t.tokens_out) || 0)} out · ${turnCost(t)}`])} />
             {/each}
             <line class="base" x1={PAD.l} x2={W - PAD.r} y1={dy(0)} y2={dy(0)} />
           </svg>
@@ -156,15 +174,17 @@
       <div class="card">
         <div class="card-head"><h3>Turns</h3><span>newest first{inRange.length > 50 ? ', latest 50' : ''}</span></div>
         <table class="tbl">
-          <thead><tr><th>When</th><th>Conversation</th><th>Outcome</th><th class="num">Steps</th><th class="num">Tool calls</th><th class="num">Time</th></tr></thead>
+          <thead><tr><th>When</th><th>Conversation</th><th>Outcome</th><th class="num">Steps</th><th class="num">Tool calls</th><th class="num">Tokens in / out</th><th class="num">Cost</th><th class="num">Time</th></tr></thead>
           <tbody>
             {#each recent as t, i (t.at + i)}
               <tr>
                 <td title={new Date(t.at).toLocaleString()}>{ago(t.at)}</td>
                 <td class="mono">{conv(t.session_id)}</td>
-                <td><span class="out" class:bad={failed(t)}>{failed(t) ? '✕' : '✓'} {t.outcome || 'answered'}</span>{#if t.degraded}<span class="dim"> · degraded: {t.degraded}</span>{/if}</td>
+                <td><span class="out" class:bad={failed(t)}>{failed(t) ? '✕' : '✓'} {t.outcome || 'answered'}</span>{#if t.degraded}<span class="dim"> · degraded: {t.degraded}</span>{/if}{#if t.output_check}<span class="dim" class:bad={t.output_check === 'failed'}> · schema {t.output_check}</span>{/if}</td>
                 <td class="num">{t.iterations || 0}</td>
                 <td class="num">{t.tool_calls || 0}</td>
+                <td class="num">{t.tokens_in || t.tokens_out ? `${tok(Number(t.tokens_in) || 0)} / ${tok(Number(t.tokens_out) || 0)}` : '—'}</td>
+                <td class="num">{turnCost(t)}</td>
                 <td class="num">{dur(ms(t))}</td>
               </tr>
             {/each}

@@ -589,6 +589,11 @@ conversation, because the request the user would approve is never raised."
             }),
         },
         Tool {
+            name: "list_platform_choices".to_string(),
+            description: "The platform's models, tool servers and agent flows any agent may be bound to, by name (their settings stay hidden). For the pickers of an agent's model, tools and serving flow.".to_string(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        Tool {
             name: "query_resource".to_string(),
             description: "Run a query against a resource with its driver and return rows. Supports ADB (AQL), e.g. RECALL FROM WORKING WHERE name = \"alice\".".to_string(),
             input_schema: json!({
@@ -1451,6 +1456,7 @@ pub async fn dispatch_tool_call(
 
         // Resources
         "list_resources" => list_resources(storage, principal, &args).await,
+        "list_platform_choices" => list_platform_choices(storage).await,
         "get_resource" => get_resource(storage, &args).await,
         "list_mcp_tools" => list_mcp_tools(storage, &args).await,
         "create_resource" => {
@@ -2433,6 +2439,37 @@ async fn list_resources(storage: &dyn StorageBackend, principal: &flowr_policy::
         }
         Err(e) => CallToolResult::error(format!("Failed to list resources: {}", e)),
     }
+}
+
+/// Model resource types an agent can think with (OpenAI-compatible and the like).
+pub const LLM_TYPES: &[&str] = &["openai", "anthropic", "groq", "ollama"];
+
+/// What every signed-in user may bind an agent to on the platform (`a3t`): its
+/// models, its MCP servers and the flows that serve agents (UAT J2). Everyone
+/// runs these, but only platform admins may list the platform's namespace, so the
+/// pickers showed the platform model an agent uses as "(unregistered)". Names,
+/// types and descriptions only: no settings, no secrets.
+async fn list_platform_choices(storage: &dyn StorageBackend) -> CallToolResult {
+    let ns = "a3t";
+    let resources = match storage.resources().list(ns).await {
+        Ok(r) => r,
+        Err(e) => return CallToolResult::error(format!("Failed to list the platform's resources: {e}")),
+    };
+    let pick = |want: &dyn Fn(&str) -> bool| -> Vec<Value> {
+        let mut v: Vec<Value> = resources.iter().filter(|r| want(&r.type_ref)).map(|r| json!({
+            "ref": format!("{}/{}", r.namespace, r.name), "name": r.name, "type": r.type_ref, "description": r.description,
+        })).collect();
+        v.sort_by(|a, b| a["ref"].as_str().cmp(&b["ref"].as_str()));
+        v
+    };
+    let models = pick(&|t| LLM_TYPES.contains(&t));
+    let tool_servers = pick(&|t| t == "mcp");
+    // The flows an agent is served by: the platform's agent template(s).
+    let flows: Vec<Value> = storage.workflows().list(ns).await.unwrap_or_default().into_iter()
+        .filter(|w| w.name.starts_with("tmpl_a3t_agent"))
+        .map(|w| json!({ "ref": format!("{}/{}", w.namespace, w.name), "name": w.name, "title": w.title, "version": w.version }))
+        .collect();
+    CallToolResult::json(json!({ "models": models, "tool_servers": tool_servers, "flows": flows }))
 }
 
 async fn get_resource(storage: &dyn StorageBackend, args: &Value) -> CallToolResult {

@@ -393,7 +393,7 @@ fn get_builtin_manifests() -> Vec<Value> {
             "with_schema": {
                 "type": "object",
                 "properties": {
-                    "operation": { "type": "string", "enum": ["query", "insert", "delete", "create_table", "list_tables"], "description": "Database operation" },
+                    "operation": { "type": "string", "enum": ["query", "insert", "update", "delete", "create_table", "add_columns", "list_tables"], "description": "Database operation" },
                     "table": { "type": "string", "description": "Table name" },
                     "filter": { "type": "string", "description": "SQL-like filter expression" },
                     "limit": { "type": "integer", "default": 100 },
