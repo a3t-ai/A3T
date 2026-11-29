@@ -1085,7 +1085,7 @@ fn lifecycle(principal: Principal, action: &str) -> ExecutionRequest {
 #[tokio::test]
 async fn the_baseline_allows_the_memory_lifecycle_and_keeps_prod_for_admins() {
     let hook = CedarHook::baseline().unwrap();
-    for action in ["memory:branch", "memory:merge", "memory:promote", "memory:fork", "memory:layers"] {
+    for action in ["memory:branch", "memory:merge", "memory:promote", "memory:fork", "memory:layers", "memory:erase"] {
         let req = lifecycle(user_with_roles(&["Editor"]), action);
         assert!(matches!(hook.check(&req).await, PolicyDecision::Allow), "{action}");
     }

@@ -52,7 +52,7 @@ export const insight = {
   },
   memory: async (id: string) => {
     const r = await agentTool('agent_a3t_agents', 'tool_a3t_agent_memory', { id });
-    return r.ok ? { ok: true as const, data: r.data as { namespace: string; counts: Record<MemoryType, number>; memory: Record<MemoryType, any[]>; attached?: { namespace: string; entries: any[]; error?: string }[] } } : { ok: false as const, error: r.error };
+    return r.ok ? { ok: true as const, data: r.data as { namespace: string; counts: Record<MemoryType, number | null>; memory: Record<MemoryType, any[]>; attached?: { namespace: string; entries: any[]; error?: string }[]; errors?: { type: string; error: string }[] } } : { ok: false as const, error: r.error };
   },
   /// Edit one memory entry, in its own space or an attached one (namespace): with a
   /// key, sets the fields given on it; without one, stores a new entry.
@@ -107,6 +107,8 @@ export function describeEvent(e: AgentEvent): string {
     // Memory: an entry written or forgotten by hand, a semantic space attached.
     case 'memory_edited': return p.key ? `edited its ${p.type ?? ''} memory entry ${p.key}` : `added a ${p.type ?? ''} memory entry`;
     case 'memory_forgotten': return `forgot its ${p.type ?? ''} memory entry ${p.key ?? ''} (kept in its history, not in reads)`;
+    case 'memory_erased': return `had ${p.total ?? 0} memory record${p.total === 1 ? '' : 's'} erased about a ${p.by ?? 'person'} (receipt ${p.receipt ?? ''})`;
+    case 'memory_carried': return `started with ${p.records ?? 0} memory record${p.records === 1 ? '' : 's'} (${p.memory ?? ''}) carried from ${p.from ?? ''}`;
     case 'memory_attached': return `attached the semantic space ${p.namespace ?? ''}`;
     case 'memory_detached': return `detached the semantic space ${p.namespace ?? ''}`;
     default: return e.type.replace(/_/g, ' ');

@@ -2,7 +2,8 @@
   /// Memory, by agent. Items lists the agents; the one picked opens here, in the
   /// agents' frame: Overview (what it remembers, kind by kind), Memory (a bar of
   /// the kinds across the page — pick one, filter it), AQL (read its memory with
-  /// RECALL). Read only: memory is changed through the agent's own Memory tab.
+  /// RECALL). Entries are changed through the agent's own Memory tab; Overview can
+  /// forget a person or a subject here, in the agent's memory or the project's.
   import { untrack } from 'svelte';
   import SlidePanel from '$lib/components/shared/SlidePanel.svelte';
   import PropertiesTree from '$lib/components/shared/PropertiesTree.svelte';
@@ -13,10 +14,12 @@
   import { getActivePanel, navigateTo, navigateToDetail } from '$lib/stores/panels.svelte.ts';
   import { insight } from '$lib/components/agent/controlPlane';
   import { KINDS, recall, runAql, isRead, MEMORY_RESOURCE, type Kind, type Rec } from '$lib/components/memory/aql';
+  import MemoryErase from '$lib/components/memory/MemoryErase.svelte';
 
   type Agent = { id: string; name: string; namespace: string; mode: string; status: string };
   let agent = $state<Agent | null>(null);
-  let space = $state<{ namespace: string; counts: Record<string, number>; attached: { namespace: string; entries: any[] }[] } | null>(null);
+  let space = $state<{ namespace: string; counts: Record<string, number | null>; attached: { namespace: string; entries: any[] }[]; errors: { type: string; error: string }[];
+    people: string[] } | null>(null);
   let spaceErr = $state('');
   let tab = $state('overview');
 
@@ -33,7 +36,8 @@
     const r = rows.find((x) => (x.id ?? x.name) === id);
     agent = r ? { id: r.id ?? r.name, name: r.name ?? r.id, namespace: r.namespace ?? '', mode: r.mode ?? r.agent_mode ?? 'session', status: r.status ?? '' } : { id, name: id, namespace: '', mode: '', status: '' };
     const m = await insight.memory(id);
-    if (m.ok && m.data) space = { namespace: m.data.namespace, counts: m.data.counts ?? {}, attached: m.data.attached ?? [] };
+    const owners = (d: any) => [...new Set(Object.values(d?.memory ?? {}).flatMap((l: any) => (l ?? []).map((e: any) => e?.data?.owner)).filter((o: any) => typeof o === 'string' && o))].sort() as string[];
+    if (m.ok && m.data) space = { namespace: m.data.namespace, counts: m.data.counts ?? {}, attached: m.data.attached ?? [], errors: m.data.errors ?? [], people: owners(m.data) };
     else spaceErr = m.error ?? 'Its memory could not be read.';
     if (space) { kind = 'EPISODIC'; aql = recall('EPISODIC', space.namespace, [], 50); }
   }
@@ -51,7 +55,8 @@
   let lastAql = $state('');
   const kindSpace = $derived(kind.startsWith('space:') ? kind.slice(6) : space?.namespace ?? '');
   const kindType = $derived((kind.startsWith('space:') ? 'SEMANTIC' : kind) as Kind);
-  const count = (k: string) => k.startsWith('space:') ? (space?.attached.find((a) => a.namespace === k.slice(6))?.entries.length ?? 0) : (space?.counts?.[k.toLowerCase()] ?? 0);
+  /// null: that kind could not be read (said under the list), not an empty kind.
+  const count = (k: string): number => k.startsWith('space:') ? (space?.attached.find((a) => a.namespace === k.slice(6))?.entries.length ?? 0) : (space?.counts?.[k.toLowerCase()] ?? 0);
   /// The bar's parts: each kind, then each attached space, with its own light colour.
   const TONE: Record<string, [string, string]> = {
     WORKING: ['var(--ephemeral)', 'var(--ephemeral-bg)'], EPISODIC: ['var(--control)', 'var(--control-bg)'],
@@ -169,6 +174,15 @@
                   <button class="btn2" onclick={() => { tab = 'memory'; pick(`space:${a.namespace}`); }}>Open</button></li>
               {/each}
             </ul>
+            {#if space?.errors.length}<div class="note bad">Not read: {space.errors.map((e) => `${e.type} (${e.error})`).join(', ')}</div>{/if}
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>3 · Forget</h3><span>right to erasure: a person or a subject, with a receipt</span></div>
+            <div class="erasers">
+              <MemoryErase scope={{ agent: agent.id }} label="Forget in this agent…" people={space?.people ?? []} onerased={() => open(agent!.id)} />
+              {#if agent.namespace}<MemoryErase scope={{ project: agent.namespace }} label="Forget in the whole project…" people={space?.people ?? []} onerased={() => open(agent!.id)} />{/if}
+            </div>
+            <p class="dim">In this agent's memory (and its branches){agent.namespace ? `, or in every agent's memory in ${agent.namespace}` : ''}. Forgotten records are no longer read; ADB keeps them in its history.</p>
           </div>
 
         {:else if tab === 'memory'}
@@ -264,6 +278,8 @@
     .mbar .seg:first-child { border-radius: 6px 6px 0 0; }
     .mbar .seg:last-child { border-radius: 0 0 6px 6px; }
   }
+  .erasers { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+  .erasers > :global(.card) { align-self: stretch; }
   .frow { display: flex; align-items: center; gap: 8px; }
   .fin { height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface); font: 13px var(--font-sans); color: var(--text-1); min-width: 0; }
   .fin.mono { font-family: var(--font-mono); font-size: 12.5px; }

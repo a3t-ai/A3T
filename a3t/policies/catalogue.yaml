@@ -83,6 +83,10 @@ permissions:
   - id: memory.change
     label: Branch, merge, promote and fork agent memory
     actions: [memory:branch, memory:merge, memory:promote, memory:fork, memory:layers]
+  - id: memory.delete
+    label: Erase what memory holds about a person or subject (right to erasure)
+    tools: [forget_memory]
+    actions: [memory:erase]
   - id: state.read
     label: Read flow state
     tools: [get_state]

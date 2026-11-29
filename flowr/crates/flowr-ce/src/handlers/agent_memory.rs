@@ -195,13 +195,20 @@ fn text(r: &Value) -> String {
     }
 }
 
-/// A fact's (subject, object) when `r` is one (ADB P1.4: `STORE … FACT`).
+/// A fact's (subject, object) when `r` is one: the object only when it names a
+/// thing (an entity key), not when it is a value (`object_type = "value"`).
 fn fact_ends(r: &Value) -> Option<(String, Option<String>)> {
     let d = r.get("data")?;
     d.get("predicate")?;
     let subject = d.get("subject")?.as_str()?.to_string();
-    Some((subject, d.get("object").and_then(|o| o.as_str()).map(String::from)))
+    let entity = d.get("object_type").and_then(|t| t.as_str()) != Some(OBJECT_VALUE);
+    Some((subject, d.get("object").and_then(|o| o.as_str()).filter(|_| entity).map(String::from)))
 }
+
+/// `object_type` of a fact whose object is a thing (an entity key, `org:acme`).
+pub const OBJECT_ENTITY: &str = "entity";
+/// `object_type` of a fact whose object is a value: a number, a date, free text.
+pub const OBJECT_VALUE: &str = "value";
 
 /// A link's weight: a fact's confidence, a followed record's path weight, else 1.
 fn weight(r: &Value) -> f64 {
@@ -472,8 +479,7 @@ impl AgentMemory {
 
     /// The entity key of the session's user in reflected facts.
     fn user_key(&self) -> String {
-        let id: String = self.owner.chars().map(|c| if c.is_alphanumeric() || "-_.@".contains(c) { c } else { '-' }).collect();
-        format!("user:{}", if id.is_empty() { "anonymous" } else { &id })
+        user_entity(&self.owner)
     }
 
     /// Store the facts a reflection found (F-L3): `user` as a subject or object is
@@ -484,19 +490,7 @@ impl AgentMemory {
         let end = |k: &str| if k == "user" { user.clone() } else { k.to_string() };
         let mut stored = 0;
         for f in facts.iter().take(REFLECT_MAX) {
-            let mut fields = vec![
-                format!("subject = {}", aql_str(&end(&f.subject))),
-                format!("predicate = {}", aql_str(&f.predicate)),
-            ];
-            match (&f.object, &f.value) {
-                (Some(o), _) => fields.push(format!("object = {}", aql_str(&end(o)))),
-                (None, Some(v)) => fields.push(format!("value = {}", aql_str(v))),
-                (None, None) => continue,
-            }
-            if let Some(c) = &f.content {
-                fields.push(format!("content = {}", aql_str(c)));
-            }
-            fields.push(format!("confidence = {:?}", f.confidence.clamp(0.0, 1.0)));
+            let Some(mut fields) = fact_fields(f, &end) else { continue };
             fields.push(format!("source = \"reflection\", owner = {}, session_id = {}", aql_str(&self.owner), aql_str(&self.session_id)));
             // AQL v0.13 has no facts: a reflected fact is a record keyed by its subject
             // and predicate (one current value each, as facts were), updated in place
@@ -542,9 +536,10 @@ impl AgentMemory {
         }
         let mut writes = Vec::new();
         if tiers.working_write() && !user.is_empty() {
+            // With its owner, as in EPISODIC: an erasure by person finds it.
             writes.push(format!(
-                "STORE INTO WORKING (session_id = {sid}, role = \"user\", content = {}) TTL {ttl_secs}s NAMESPACE {ns}",
-                aql_str(user)
+                "STORE INTO WORKING (session_id = {sid}, role = \"user\", content = {}, owner = {}) TTL {ttl_secs}s NAMESPACE {ns}",
+                aql_str(user), aql_str(&self.owner)
             ));
         }
         if tiers.episodic_write() && !user.is_empty() {
@@ -565,6 +560,35 @@ impl AgentMemory {
             }
         }
     }
+}
+
+/// The entity key of a user in reflected facts: `user:<id>`.
+pub fn user_entity(owner: &str) -> String {
+    let id: String = owner.chars().map(|c| if c.is_alphanumeric() || "-_.@".contains(c) { c } else { '-' }).collect();
+    format!("user:{}", if id.is_empty() { "anonymous" } else { &id })
+}
+
+/// A reflected fact's fields as a triple: `subject`, `predicate` and `object`
+/// always, with `object_type` saying whether the object is a thing (`entity`, an
+/// entity key; `user` becomes the session's user through `end`) or a value (the
+/// model's `value`: a number, a date, free text). `None` without an object.
+fn fact_fields(f: &Reflected, end: &dyn Fn(&str) -> String) -> Option<Vec<String>> {
+    let (object, kind) = match (&f.object, &f.value) {
+        (Some(o), _) => (end(o), OBJECT_ENTITY),
+        (None, Some(v)) => (v.clone(), OBJECT_VALUE),
+        (None, None) => return None,
+    };
+    let mut fields = vec![
+        format!("subject = {}", aql_str(&end(&f.subject))),
+        format!("predicate = {}", aql_str(&f.predicate)),
+        format!("object = {}", aql_str(&object)),
+        format!("object_type = {}", aql_str(kind)),
+    ];
+    if let Some(c) = &f.content {
+        fields.push(format!("content = {}", aql_str(c)));
+    }
+    fields.push(format!("confidence = {:?}", f.confidence.clamp(0.0, 1.0)));
+    Some(fields)
 }
 
 /// A fact a reflection found (F-L3).
@@ -765,6 +789,23 @@ mod tests {
         assert_eq!((f[1].value.as_deref(), f[1].confidence), (Some("36"), 0.6));
         assert!(parse_reflection("nothing to remember").is_empty());
         assert!(parse_reflection("{\"facts\": []}").is_empty());
+    }
+
+    #[test]
+    fn reflected_facts_are_stored_as_triples() {
+        let f = parse_reflection("{\"facts\": [{\"subject\": \"user\", \"predicate\": \"works_at\", \"object\": \"user\"}, \
+                 {\"subject\": \"user\", \"predicate\": \"has_order_number\", \"value\": \"ORD-1042\", \"content\": \"The order is ORD-1042\"}]}");
+        let end = |k: &str| if k == "user" { "user:u1".to_string() } else { k.to_string() };
+        let entity = fact_fields(&f[0], &end).unwrap();
+        assert!(entity.contains(&"object = \"user:u1\"".to_string()) && entity.contains(&"object_type = \"entity\"".to_string()), "{entity:?}");
+        let value = fact_fields(&f[1], &end).unwrap();
+        assert_eq!(&value[..4], ["subject = \"user:u1\"", "predicate = \"has_order_number\"", "object = \"ORD-1042\"", "object_type = \"value\""]);
+        assert!(value.contains(&"content = \"The order is ORD-1042\"".to_string()));
+        // A value is not an entity: related knowledge isn't looked up for it.
+        let rec = json!({ "data": { "subject": "user:u1", "predicate": "has_order_number", "object": "ORD-1042", "object_type": "value" } });
+        assert_eq!(fact_ends(&rec), Some(("user:u1".into(), None)));
+        let rec = json!({ "data": { "subject": "user:u1", "predicate": "works_at", "object": "org:acme", "object_type": "entity" } });
+        assert_eq!(fact_ends(&rec), Some(("user:u1".into(), Some("org:acme".into()))));
     }
 
     #[test]

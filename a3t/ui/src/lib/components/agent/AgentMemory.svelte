@@ -10,12 +10,13 @@
   import { ago, type AgentRec } from './agentData';
   import { openInStudio } from '$lib/stores/panels.svelte';
   import SemanticGraph, { type Fact } from './SemanticGraph.svelte';
+  import MemoryErase from '$lib/components/memory/MemoryErase.svelte';
 
   let { agent }: { agent: AgentRec } = $props();
 
   type Entry = { key: string | null; at: string | null; data: Record<string, any>; space?: string };
   type Space = { namespace: string; entries: Entry[]; error?: string };
-  let mem = $state<{ namespace: string; counts: Record<MemoryType, number>; memory: Record<MemoryType, Entry[]>; attached: Space[] } | null>(null);
+  let mem = $state<{ namespace: string; counts: Record<MemoryType, number | null>; memory: Record<MemoryType, Entry[]>; attached: Space[]; errors: { type: string; error: string }[] } | null>(null);
   let err = $state('');
   let open = $state<MemoryType>('episodic');
   let filter = $state('');
@@ -32,7 +33,7 @@
     if (!r.ok) { err = r.error ?? 'Its memory could not be read.'; return; }
     const m: any = r.data;
     mem = {
-      namespace: m.namespace, counts: m.counts,
+      namespace: m.namespace, counts: m.counts, errors: m.errors ?? [],
       memory: Object.fromEntries(Object.entries(m.memory ?? {}).map(([k, v]) => [k, norm(v as any[])])) as any,
       attached: (m.attached ?? []).map((s: any) => ({ namespace: s.namespace, error: s.error, entries: norm(s.entries).map((e) => ({ ...e, space: s.namespace })) })),
     };
@@ -84,9 +85,12 @@
     const att = mem.attached.flatMap((s) => s.entries);
     return space === 'all' ? [...mine, ...att] : space === 'own' ? mine : att.filter((e) => e.space === space);
   });
-  const triples = $derived(allFacts.filter((e) => e.data.subject && e.data.object)
+  /// The graph links things: a fact whose object is a value (a number, a name) is a row, not an edge.
+  const triples = $derived(allFacts.filter((e) => e.data.subject && e.data.object && e.data.object_type !== 'value')
     .map((e): Fact => ({ key: e.key, subject: text(e.data.subject), predicate: text(e.data.predicate), object: text(e.data.object), space: e.space ?? own })));
   const factRows = $derived(allFacts.filter(match).filter((e) => !picked || text(e.data.subject) === picked || text(e.data.object) === picked));
+  /// The people its memory holds turns or facts of: who can be forgotten here.
+  const people = $derived([...new Set((['episodic', 'semantic', 'working'] as MemoryType[]).flatMap((t) => (mem?.memory?.[t] ?? []).map((e) => text(e.data.owner))).filter(Boolean))].sort());
   const semCount = $derived((mem?.counts?.semantic ?? 0) + (mem?.attached ?? []).reduce((n, s) => n + s.entries.length, 0));
 
   let attachName = $state('a3t-usage');
@@ -208,13 +212,16 @@
     <div class="types" role="tablist">
       {#each TYPES as ty (ty.k)}
         <button role="tab" class:on={open === ty.k} aria-selected={open === ty.k} onclick={() => { open = ty.k; filter = ''; editing = null; adding = null; }}>
-          <b>{ty.t}</b><span class="n">{mem ? (ty.k === 'semantic' ? semCount : mem.counts?.[ty.k] ?? 0) : '…'}</span><span class="dim">{ty.d}</span>
+          <b>{ty.t}</b><span class="n">{mem ? (ty.k === 'semantic' ? semCount : mem.counts?.[ty.k] ?? '—') : '…'}</span><span class="dim">{ty.d}</span>
         </button>
       {/each}
     </div>
     {#if err}<p class="err">{err}</p>{/if}
+    {#if mem?.errors?.length}<p class="err">Not read: {mem.errors.map((e) => `${e.type} (${e.error})`).join(', ')}</p>{/if}
     {#if mem && ((open === 'semantic' ? allFacts : mem.memory?.[open]) ?? []).length > 5}<input type="search" bind:value={filter} placeholder="Filter {open} memory" />{/if}
   </div>
+
+  <div class="erase-row"><MemoryErase scope={{ agent: agent.id }} {people} onerased={() => load(agent.id)} /></div>
 
   {#if !mem}<p class="dim">{err ? '' : 'Reading its memory…'}</p>
   {:else if open === 'semantic'}
@@ -252,14 +259,14 @@
       {:else}
         <div class="scroll">
           <table class="tbl facts">
-            <thead><tr><th>Subject</th><th>Predicate</th><th>Object / value</th><th>Confidence</th><th>Space</th><th>From</th><th>When</th><th></th></tr></thead>
+            <thead><tr><th>Subject</th><th>Predicate</th><th>Object</th><th>Confidence</th><th>Space</th><th>From</th><th>When</th><th></th></tr></thead>
             <tbody>
               {#each factRows as e, i (editId(e) + i)}
                 {@const conf = Number(e.data.confidence ?? NaN)}
                   <tr title={text(e.data.content ?? '')} class:sel={editing?.type === 'semantic' && editing.key === e.key && editing.space === (e.space ?? own)}>
                     <td class="mono"><button class="link" onclick={() => (picked = text(e.data.subject))}>{text(e.data.subject ?? '') || '—'}</button></td>
                     <td>{text(e.data.predicate ?? '') || (e.data.subject ? '—' : text(e.data.content ?? e.data).slice(0, 120))}</td>
-                    <td class="mono">{#if e.data.object}<button class="link" onclick={() => (picked = text(e.data.object))}>{text(e.data.object)}</button>{:else}{text(e.data.value ?? '')}{/if}</td>
+                    <td class="mono">{#if e.data.object && e.data.object_type !== 'value'}<button class="link" onclick={() => (picked = text(e.data.object))}>{text(e.data.object)}</button>{:else}{text(e.data.object ?? '') || '—'}{/if}</td>
                     <td class="nowrap">{#if Number.isFinite(conf)}<span class="bar"><span style="width:{Math.round(conf * 100)}%"></span></span> {Math.round(conf * 100)}%{:else}—{/if}</td>
                     <td class="mono nowrap">{e.space === own ? 'own' : e.space}</td>
                     <td>{text(e.data.source ?? '') || '—'}{e.data.session_id ? ` · ${conv(e.data.session_id)}` : ''}</td>
@@ -365,6 +372,8 @@
   textarea { width: 100%; box-sizing: border-box; font: 12.5px var(--font-mono); padding: 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-surface); color: var(--text-1); }
   .row { display: flex; gap: 8px; margin-top: 8px; }
   .addrow { display: flex; justify-content: flex-end; }
+  .erase-row { display: flex; flex-direction: column; align-items: flex-end; }
+  .erase-row > :global(.card) { align-self: stretch; }
   .timeline { list-style: none; margin: 0; padding: 0 0 0 4px; display: flex; flex-direction: column; }
   .dayhead { margin: 14px 0 6px; font: 600 11px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-4); }
   .dayhead:first-child { margin-top: 0; }

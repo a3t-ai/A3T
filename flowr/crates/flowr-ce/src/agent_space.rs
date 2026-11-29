@@ -22,6 +22,7 @@
 //! | `GET` / `PUT /agents/{id}/layers` | `layers_get` / `layers_set` |
 //! | `GET` / `POST /agents/{id}/versions`, `GET /agents/{id}/versions/{n}` | `tag_create`, the `agent_versions` row (AC-5) |
 //! | `GET /agents/{id}/deployments`, `PUT /agents/{id}/deployments/{env}` | none (the `agent_deployments` row) |
+//! | `POST /agents/{id}/memory/erase`, `POST /projects/{p}/memory/erase` (and `…/erasures`) | AQL `FORGET`, with a receipt ([`erasure`]) |
 //!
 //! Reads need read access to the agent's project (its `namespace` column), writes
 //! need write access (`access::rest_write`). ADB refusals come back as `400
@@ -50,6 +51,7 @@ pub mod environments;
 pub mod manifest;
 pub mod security;
 mod merge_requests;
+pub mod erasure;
 
 /// The org's ADB (the agents' memory). One for every org until per-org resources exist.
 pub const ORG_ADB: &str = "a3t/db_a3t_adb";
@@ -292,6 +294,7 @@ pub fn router(storage: Arc<dyn StorageBackend>) -> Router {
         .route("/projects/:project/usage", get(project_usage))
         .route("/agents/:agent_id/deployments/:environment", axum::routing::put(pin_deployment))
         .merge(merge_requests::routes())
+        .merge(erasure::routes())
         .merge(environments::routes())
         .with_state(storage)
 }
@@ -739,6 +742,85 @@ async fn revoke_key(State(s): St, p: P, Path((id, key_id)): Path<(String, String
             false => Err(err(StatusCode::NOT_FOUND, format!("agent {id:?} has no key {key_id:?}"))),
         }
     }.await)
+}
+
+/// What a new agent made from another carries of its memory (`memory` of a fork
+/// or clone; UAT F3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// Nothing: it starts empty.
+    None,
+    /// What it knows: SEMANTIC facts, PROCEDURAL steps and its TOOLS (ADB
+    /// `space_clone`, as a promote) — no conversations.
+    Knowledge,
+    /// All of it, conversations too: AQL `FORK` (every memory type at the point,
+    /// and a fork base, so the two can `MERGE` later).
+    All,
+}
+
+impl Carry {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "" | "none" => Ok(Self::None),
+            "knowledge" | "semantic+procedural" => Ok(Self::Knowledge),
+            "all" => Ok(Self::All),
+            other => Err(format!("memory {other:?}: none, knowledge (semantic and procedural) or all")),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Knowledge => "knowledge",
+            Self::All => "all",
+        }
+    }
+}
+
+/// UAT F3: carry `from`'s memory (its main, now) into `into`'s own space — a new
+/// agent made from it, whose space is still empty. Needs read access to `from`,
+/// `memory:fork` on it, and write access to `into`; both spaces on the same ADB.
+/// `{memory, records, from: {agent, namespace}, into: {agent, namespace}}`.
+pub(crate) async fn carry_memory(s: &dyn StorageBackend, principal: &Principal, from: &str, into: &str, carry: Carry) -> Result<Value, Response> {
+    let (_, src) = agent_space(s, principal, from, false).await?;
+    let (_, dst) = agent_space(s, principal, into, true).await?;
+    let answer = |records: u64| json!({
+        "memory": carry.as_str(), "records": records,
+        "from": { "agent": from, "namespace": src.namespace }, "into": { "agent": into, "namespace": dst.namespace },
+    });
+    if carry == Carry::None {
+        return Ok(answer(0));
+    }
+    allowed(principal, flowr_policy::actions::MEMORY_FORK, from).await?;
+    if src.resource != dst.resource {
+        return Err(err(StatusCode::BAD_REQUEST, format!("{from}'s memory is on {} and {into}'s on {}: memory is carried within one ADB", src.resource, dst.resource)));
+    }
+    if src.namespace == dst.namespace {
+        return Err(err(StatusCode::BAD_REQUEST, format!("{into} shares {from}'s memory space {}: nothing to carry", src.namespace)));
+    }
+    let records = match carry {
+        Carry::Knowledge => {
+            let r = adb(s, &src, "space_clone", json!({ "into": dst.namespace })).await?;
+            r.get("records").and_then(|v| v.as_u64()).unwrap_or(0)
+        }
+        Carry::All => {
+            let ep = resolve_adb(s, &src.resource).await.map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
+            let ep = &ep;
+            let q = |n: &str| crate::handlers::agent_memory::aql_str(n);
+            let run = |aql: String| async move { crate::handlers::call_adb::adb_query(ep, &aql, None).await.map_err(|e| adb_refusal(&e)) };
+            // FORK refuses a source with nothing in it; then there is nothing to carry.
+            let any = run(format!("RECALL FROM ALL NAMESPACE {} LIMIT 1", q(&src.namespace))).await?;
+            if crate::handlers::agent_memory::records(&any).is_empty() {
+                0
+            } else {
+                let r = run(format!("FORK FROM {} INTO {}", q(&src.namespace), q(&dst.namespace))).await?;
+                r.pointer("/data/records").or_else(|| r.get("records")).and_then(|v| v.as_u64()).unwrap_or(0)
+            }
+        }
+        Carry::None => 0,
+    };
+    flowr_policy::audit::event(principal, flowr_policy::actions::MEMORY_FORK, "Agent", into, None, Some(&src.org_id), None,
+        Some(&format!("memory ({}) carried from {from}: {records} records", carry.as_str())));
+    Ok(answer(records))
 }
 
 async fn fork_agent(State(s): St, p: P, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
@@ -1192,6 +1274,17 @@ mod tests {
         assert_eq!(agent_of_session("agt-1:session-9"), Some("agt-1"));
         assert_eq!(agent_of_session("session-9"), None);
         assert_eq!(agent_of_session(":x"), None);
+    }
+
+    #[test]
+    fn a_fork_carries_none_knowledge_or_all_of_its_memory() {
+        assert_eq!(Carry::parse(""), Ok(Carry::None));
+        assert_eq!(Carry::parse("none"), Ok(Carry::None));
+        assert_eq!(Carry::parse("knowledge"), Ok(Carry::Knowledge));
+        assert_eq!(Carry::parse("semantic+procedural"), Ok(Carry::Knowledge));
+        assert_eq!(Carry::parse("all"), Ok(Carry::All));
+        assert!(Carry::parse("episodic").is_err());
+        assert_eq!(Carry::All.as_str(), "all");
     }
 
     #[test]
