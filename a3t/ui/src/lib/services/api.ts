@@ -1423,6 +1423,8 @@ export interface InboxItem {
   expiresAt?: string | null;
   /** Durable (journaled run, survives restarts) or in this FlowR only. */
   durable: boolean;
+  /** The server's word on whether the caller may answer it (a rule names a role, not a person). */
+  canAnswer?: boolean;
 }
 
 export const approvalsApi = {
@@ -1438,6 +1440,7 @@ export const approvalsApi = {
       reason: i.context?.reason ?? i.message ?? '',
       agent: String(i.agent_id ?? '').replace(/^agent:/, ''),
       approver: i.context?.approver ?? null,
+      canAnswer: typeof i.can_answer === 'boolean' ? i.can_answer : undefined,
       onBehalfOf: i.context?.on_behalf_of ?? null,
       owner: i.context?.agent_owner ?? null,
       project: i.context?.namespace ?? null,

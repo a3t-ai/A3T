@@ -665,8 +665,12 @@ async fn list_inputs_handler(
     let mut pending: Vec<Value> = flowr_ce_agents::input_manager().list_pending().await.into_iter().map(|r| json!(r)).collect();
     pending.extend(durable_approvals(state.storage.as_ref()).await);
     let mut mine = Vec::new();
-    for r in pending {
+    for mut r in pending {
         if may_see_input(state.storage.as_ref(), who, &r).await {
+            // Whether the caller may answer it, not just see it: the console shows
+            // the answer buttons from this (a rule names a role, not a person).
+            let can = match who { Some(p) => crate::approval::may_answer(state.storage.as_ref(), p, &r).await, None => false };
+            if let Some(o) = r.as_object_mut() { o.insert("can_answer".into(), json!(can)); }
             mine.push(r);
         }
     }

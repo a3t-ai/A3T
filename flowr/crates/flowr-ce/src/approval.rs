@@ -101,6 +101,12 @@ pub async fn may_answer(storage: &dyn flowr_storage::StorageBackend, p: &Princip
     if me.is_none() || me == asker {
         return false;
     }
+    // Platform InfoSec answers any question a rule asks (29 Nov 2026 role order:
+    // SuperAdmin does everything, SecurityAdmin every policy decision) — also
+    // where the rule's role has no holder, as in a personal project with no org.
+    if p.roles().iter().any(|r| r == flowr_policy::roles::SUPER_ADMIN || r == flowr_policy::roles::SECURITY_ADMIN) {
+        return true;
+    }
     let ns = req.pointer("/context/namespace").and_then(|v| v.as_str());
     let has = |r: &str| p.roles().iter().any(|x| x == r);
     match spec {

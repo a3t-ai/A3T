@@ -43,7 +43,7 @@
   }
 
   // ── Answer ──
-  const mine = $derived(!!item && (!item.approver || item.approver === me));
+  const mine = $derived(!!item && (item.canAnswer ?? (!item.approver || item.approver === me)));
   async function answer(allow: boolean, scope: 'once' | 'session' = 'once') {
     if (!item) return;
     busy = allow ? scope : 'no'; err = '';
@@ -147,7 +147,7 @@
                 </div>
                 {#if !item.scopes.includes('session')}<p class="dim">A rule asks a person for every call, so an answer covers this call only.</p>{/if}
               {:else}
-                <p class="dim">Only {item.approver} can answer it. You see it as a security admin.</p>
+                <p class="dim">Only {String(item.approver ?? '').replace(/^rule:/, 'a ')} can answer it{item.onBehalfOf === me ? ' — not you: it was asked for you, and no one approves their own call' : ''}.</p>
               {/if}
             </div>
           {/if}
