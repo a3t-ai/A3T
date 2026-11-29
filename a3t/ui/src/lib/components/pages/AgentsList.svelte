@@ -23,6 +23,7 @@
   import AgentSetup from '$lib/components/agent/AgentSetup.svelte';
   import AgentPolicies from '$lib/components/agent/AgentPolicies.svelte';
   import AgentSecurity from '$lib/components/agent/AgentSecurity.svelte';
+  import AgentRules from '$lib/components/security/AgentRules.svelte';
   import { bumpItems } from '$lib/stores/apps.svelte.ts';
   import AgentMetrics from '$lib/components/agent/AgentMetrics.svelte';
   import { keepKey } from '$lib/components/agent/keyOnce';
@@ -835,6 +836,7 @@
                 making={makeKind} projects={namespaceChoices(agent.namespace)} onmakefrom={makeFrom} oncancelmake={() => (makeKind = null)} />
             {:else if propNode === 'secure' && sub.secure === 'profile'}
               <AgentSecurity {agent} canEdit={writable} />
+              <AgentRules {agent} />
             {:else if propNode === 'secure' && sub.secure === 'keys'}
               <AgentKeys {agent} canEdit={writable} />
             {:else if propNode === 'secure' && sub.secure === 'sharing'}

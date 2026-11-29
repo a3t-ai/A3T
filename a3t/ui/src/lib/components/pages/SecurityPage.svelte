@@ -233,7 +233,7 @@
   const when = (ms: number) => (ms ? new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
 </script>
 
-{#snippet agentProfile()}<AgentSecurity agent={polAgent} part="profile" />{/snippet}
+{#snippet agentProfile()}<AgentSecurity agent={polAgent} />{/snippet}
 
 <SlidePanel open={view !== null} onclose={close}>
   {#if view === 'level' && lv}
