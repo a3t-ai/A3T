@@ -711,6 +711,22 @@ impl TaskHandler for RegistryHandler {
                     }
                 }
             }
+            // UAT F3: a new agent made from another (a fork or clone) carries its memory:
+            // `{from, into, memory: none | knowledge | all}` (agent_space::carry_memory).
+            "agent_memory_carry" => {
+                let store = storage(ctx)?;
+                let carry = crate::agent_space::Carry::parse(&s("memory")).map_err(|e| RuntimeError::task_failed(&task.name, e))?;
+                match crate::agent_space::carry_memory(store.as_ref(), &ctx.principal, &s("from"), &s("into"), carry).await {
+                    Ok(v) => Ok(TaskResult::new(v)),
+                    Err(resp) => {
+                        let status = resp.status();
+                        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                        let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                        let why = v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string());
+                        Err(RuntimeError::task_failed(&task.name, format!("its memory was not carried: {why}")))
+                    }
+                }
+            }
             "seed" => {
                 let store = storage(ctx)?;
                 seed_project(store.as_ref(), &ctx.principal, &s("from"), &s("to"))

@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.5.6'
+  version: '1.6.1'
   title: Agent control
   metadata:
     description: >
@@ -22,8 +22,9 @@ document:
       knows; the core recalls from it each turn). Changes (share, unshare, block,
       unblock, memory edits, attach, detach) are
       written to its history (agent_events).
-      Memory copies with history (fork, branch, promote) stay FlowR's REST routes
-      under /agents/{id}; this flow records the relation. See
+      A fork or clone carries the source's memory with memory: knowledge | all
+      (copied by FlowR, call: registry agent_memory_carry); branch and promote stay
+      FlowR's REST routes under /agents/{id}; this flow records the relation. See
       .ai/A3T_AGENTS_API_PLAN.md.
       Input: { action, org_id, user_id?, ... }. Output: { ok, ... }.
 
@@ -73,6 +74,7 @@ do:
 
   # ═══ create ════════════════════════════════════════════════════════════════
   # { action: create, from: {kind: template|agent, id, version?}, mode?: template | inherit|clone|fork,
+  #   memory?: none | knowledge | all (a fork or clone: what it carries of the source's memory),
   #   name, project?, values?: {system_prompt, llm_resource, mcp_servers, enabled_tools, ...},
   #   agent_mode?: persistent|ephemeral|reactive }  — the id is the name, agent_<project>_<name>
   # A template is named by its id (or name) as list_agent_templates gives it,
@@ -98,7 +100,17 @@ do:
           type: https://a3t.io/errors/input
           status: 400
           title: Can't create the agent
-          detail: 'create needs from: {kind: template | agent, id}, a name, and a mode: template (from a template), or inherit | clone | fork (from an agent). To carry its memory, branch it (POST /agents/{id}/branches) and promote the branch.'
+          detail: 'create needs from: {kind: template | agent, id}, a name, and a mode: template (from a template), or inherit | clone | fork (from an agent).'
+  # A fork or clone may carry the source's memory: none (default), knowledge
+  # (semantic facts and procedures) or all (conversations too).
+  - create_memory_check:
+      if: '${ (($context._in.memory // "none") as $m | ["none", "knowledge", "all"] | index($m)) == null or (($context._in.memory // "none") != "none" and (["fork", "clone"] | index($context._rel)) == null) }'
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 400
+          title: Can't carry its memory
+          detail: 'memory is none, knowledge (its semantic facts and procedures) or all (its conversations too), and only a fork or clone of an agent carries memory.'
   - create_source_template:
       if: '${ $context._from.kind == "template" }'
       call: lancedb
@@ -329,10 +341,48 @@ do:
                   input:
                     error: '${ $context.error }'
                     flow: a3t/flow_a3t_agent_control
-                    version: 1.5.0
+                    version: 1.6.0
                     run_id: '${ (($workflow // {}).id // "") | tostring }'
                     principal: '${ $context._who }'
                     step: create_space
+  # The source's memory, when asked (UAT F3): copied from its space (main, now)
+  # into the new one by FlowR (knowledge: ADB space_clone; all: AQL FORK, which
+  # also records the fork base for a later MERGE). The agent exists by now: a
+  # failure is in the answer (memory.error), not fatal.
+  - create_memory:
+      if: '${ ($context._in.memory // "none") != "none" }'
+      try:
+        do:
+          - memory_carry:
+              call: registry
+              with:
+                operation: agent_memory_carry
+                from: '${ $context._from.id }'
+                into: '${ $context._id }'
+                memory: '${ $context._in.memory }'
+              export:
+                as: '${ $context + {_carried: .} }'
+          - memory_event:
+              call: lancedb
+              with:
+                operation: insert
+                table: agent_events
+                records:
+                  - id: '${ $context._id + "-evt-memory-carried" }'
+                    agent_config_id: '${ $context._id }'
+                    event_type: memory_carried
+                    payload: '${ {by: $context._who, from: $context._from.id, memory: $context._in.memory, records: ($context._carried.records // 0)} | tojson }'
+                    created_at: '${ $context._now }'
+                _resource: a3t/db_a3t_platform
+              export:
+                as: '${ $context }'
+      catch:
+        do:
+          - memory_failed:
+              set:
+                _carried: '${ {memory: $context._in.memory, records: 0, error: ($context.error.detail // $context.error.title // "its memory was not carried")} }'
+              export:
+                as: '${ $context + . }'
   # Its first key: every call to its data plane needs a token, so it is made with
   # one ("default"). The key is in this answer only; FlowR keeps its hash.
   - create_key:
@@ -356,7 +406,7 @@ do:
                   input:
                     error: '${ $context.error }'
                     flow: a3t/flow_a3t_agent_control
-                    version: 1.5.0
+                    version: 1.6.0
                     run_id: '${ (($workflow // {}).id // "") | tostring }'
                     principal: '${ $context._who }'
                     step: create_key
@@ -368,6 +418,7 @@ do:
         key: '${ $context._key }'
         agent: '${ $context._row | del(.variables, .resource_bindings) }'
         relation: '${ {kind: $context._rel, parent: $context._from} }'
+        memory: '${ $context._carried // {memory: "none", records: 0} }'
         endpoints: >-
           ${ {
               control: ("/agents/" + $context._id),
@@ -1002,6 +1053,8 @@ do:
         _ns: '${ $context._in.namespace // $context._space // $context._in.id // "" }'
         _lim: '${ $context._in.limit // 100 }'
         _mem: {}
+        _counts: {}
+        _errors: []
       export:
         as: '${ $context + . }'
   - memory_read:
@@ -1015,7 +1068,7 @@ do:
                   - recall:
                       call: adb
                       with:
-                        query: '${ "RECALL FROM " + $_type + " ALL NAMESPACE \"" + $context._ns + "\" LIMIT " + ($context._lim | tostring) }'
+                        query: '${ "RECALL FROM " + $_type + " NAMESPACE \"" + $context._ns + "\" LIMIT " + ($context._lim | tostring) }'
                         _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
                       export:
                         # Each entry with its key and when it was stored, newest first.
@@ -1024,11 +1077,22 @@ do:
                              ((.data.records // .data.data.records // .records // [])
                               | map({key: (.key // .data.key // null), at: (.metadata.created_at // .created_at // null), data: (.data // {})})
                               | sort_by(.at // "") | reverse)})} }
+                  # How many it holds, all of them (the entries above stop at the limit).
+                  - count:
+                      call: adb
+                      with:
+                        query: '${ "RECALL FROM " + $_type + " NAMESPACE \"" + $context._ns + "\" AGGREGATE COUNT(*) AS n" }'
+                        _resource: '${ $context._in.memory_resource // "a3t/db_a3t_adb" }'
+                      export:
+                        as: '${ $context + {_counts: ($context._counts + {($_type | ascii_downcase): (.data.values.n // .values.n // 0)})} }'
                 catch:
                   do:
+                    # Not read: said so (an error), never shown as an empty memory.
                     - none:
                         set:
                           _mem: '${ $context._mem + {($_type | ascii_downcase): []} }'
+                          _counts: '${ $context._counts + {($_type | ascii_downcase): null} }'
+                          _errors: '${ $context._errors + [{type: ($_type | ascii_downcase), error: ($context.error.detail // $context.error.title // "could not be read")}] }'
                         export:
                           as: '${ $context + . }'
   # The semantic spaces attached to it (variables.semantic_spaces), each read whole.
@@ -1086,9 +1150,10 @@ do:
         ok: true
         id: '${ $context._in.id }'
         namespace: '${ $context._ns }'
-        counts: '${ $context._mem | with_entries(.value |= length) }'
+        counts: '${ $context._counts }'
         memory: '${ $context._mem }'
         attached: '${ $context._att }'
+        errors: '${ $context._errors }'
       then: end
 
   # ═══ memory edits and attached spaces ══════════════════════════════════════
@@ -1366,7 +1431,7 @@ do:
                   input:
                     error: '${ $context.error }'
                     flow: a3t/flow_a3t_agent_control
-                    version: 1.5.0
+                    version: 1.6.0
                     run_id: '${ (($workflow // {}).id // "") | tostring }'
                     principal: '${ $context._who }'
                     step: note_event

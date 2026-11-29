@@ -142,6 +142,8 @@ action "memory:merge" appliesTo { principal: [User, Agent, Service], resource: [
 action "memory:promote" appliesTo { principal: [User, Agent, Service], resource: [Agent], context: A3tContext };
 action "memory:fork" appliesTo { principal: [User, Agent, Service], resource: [Agent], context: A3tContext };
 action "memory:layers" appliesTo { principal: [User, Agent, Service], resource: [Agent], context: A3tContext };
+// UAT A4: right to erasure (an agent's memory, or a project's: the resource is then Agent::"<project>").
+action "memory:erase" appliesTo { principal: [User, Agent, Service], resource: [Agent], context: A3tContext };
 action "deploy:prod" appliesTo { principal: [User, Agent, Service], resource: [Agent], context: A3tContext };
 
 action "resource:create" appliesTo { principal: [User, Agent, Service], resource: [Resource], context: A3tContext };

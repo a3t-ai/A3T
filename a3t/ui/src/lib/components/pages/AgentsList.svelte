@@ -447,7 +447,7 @@
     makeKind = kind;
     goTab('lineage');
   }
-  async function makeFrom(name: string, project: string): Promise<string | null> {
+  async function makeFrom(name: string, project: string, memory: 'none' | 'knowledge' | 'all' = 'none'): Promise<string | null> {
     if (!agent || !makeKind) return null;
     const full = agentName(project, name);
     if (!full) return 'Use letters or digits.';
@@ -460,7 +460,7 @@
     const epPath = `/agent/${id}/chat`;
     const r = await agentTool('agent_a3t_agents', 'tool_a3t_agent_create', {
       org_id: 'org-default', user_id: $currentUser?.id ?? '',
-      id, name, project, from: { kind: 'agent', id: agent.id, version: agent.template_version }, mode: makeKind,
+      id, name, project, from: { kind: 'agent', id: agent.id, version: agent.template_version }, mode: makeKind, memory,
       values: { ep_path: epPath, clonedFrom: makeKind === 'clone' ? agent.id : null, forkedFrom: makeKind === 'fork' ? agent.id : null, inheritedFrom: makeKind === 'inherit' ? agent.id : null, fromName: agent.name },
     });
     if (!r.ok) return r.error ?? 'It was not made.';
@@ -474,7 +474,9 @@
     await Promise.all([loadAgents(), loadTriggerOptions()]);
     keepNewKey(r.data);
     selectAgent(id);
-    if (!t.ok) error = `It was made, but its endpoint was not: ${t.error}`;
+    const carried = (r.data as any)?.memory;
+    const problems = [!t.ok ? `its endpoint was not: ${t.error}` : '', carried?.error ? `its memory was not carried: ${carried.error}` : ''].filter(Boolean);
+    if (problems.length) error = `It was made, but ${problems.join('; and ')}`;
     return null;
   }
 

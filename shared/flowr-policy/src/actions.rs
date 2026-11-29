@@ -45,6 +45,8 @@ pub const MEMORY_MERGE: &str = "memory:merge";
 pub const MEMORY_PROMOTE: &str = "memory:promote";
 pub const MEMORY_FORK: &str = "memory:fork";
 pub const MEMORY_LAYERS: &str = "memory:layers";
+/// Right to erasure (UAT A4): forget what memory holds about a person or subject.
+pub const MEMORY_ERASE: &str = "memory:erase";
 pub const DEPLOY_PROD: &str = "deploy:prod";
 
 // LLM
@@ -83,6 +85,7 @@ pub const ALL: &[&str] = &[
     MEMORY_PROMOTE,
     MEMORY_FORK,
     MEMORY_LAYERS,
+    MEMORY_ERASE,
     DEPLOY_PROD,
     LLM_CALL,
     RESOURCE_CREATE,

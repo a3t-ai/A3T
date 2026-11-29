@@ -2497,6 +2497,16 @@ pub(crate) async fn handle_agent_tool_call(
         "delete_agent" => Some(mcp_delete_agent(storage, &args).await),
         "send_message" => Some(mcp_send_message(storage, principal, &args).await),
         "query_resource" => Some(mcp_query_resource(storage, &args).await),
+        // Who may erase is checked inside (agent_space::erasure), as for its REST route.
+        "forget_memory" => Some(match agent_space::erasure::erase(storage.as_ref(), principal, &args).await {
+            Ok(v) => CallToolResult::json(v),
+            Err(resp) => {
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                CallToolResult::error(v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string()))
+            }
+        }),
         _ => None,
     }
 }

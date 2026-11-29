@@ -627,6 +627,23 @@ conversation, because the request the user would approve is never raised."
             }),
         },
         Tool {
+            name: "forget_memory".to_string(),
+            description: "Right to erasure: forget what an agent's memory (agent_id) or a whole project's (project) holds about a person (by: person, target: their user id or email) or a subject (by: subject, target: an entity key such as person:dana, or a value). Without confirm it previews how many records each memory space holds; with confirm: true it forgets them (ADB tombstones: no read returns them; history is kept) and returns the receipt. For SuperAdmin, platform SecurityAdmin and the owner org's admins and security admins.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string", "description": "The agent whose memory (and its branches) to erase in" },
+                    "project": { "type": "string", "description": "Or a project: every agent's memory in it, and the project's own" },
+                    "by": { "type": "string", "enum": ["person", "subject"] },
+                    "target": { "type": "string", "description": "A user id or email (person), or a subject" },
+                    "mentions": { "type": "boolean", "default": false, "description": "Also records whose text mentions it (the email of a person, the subject's name)" },
+                    "reason": { "type": "string", "description": "Why, for the receipt (e.g. the erasure request's reference)" },
+                    "confirm": { "type": "boolean", "default": false, "description": "false: preview the counts; true: forget them" }
+                },
+                "required": ["by", "target"]
+            }),
+        },
+        Tool {
             name: "get_resource".to_string(),
             description: "Get details of a specific resource configuration.".to_string(),
             input_schema: json!({
@@ -1078,6 +1095,8 @@ pub const AGENT_RUNTIME_TOOLS: &[&str] = &[
     "set_runtime_state", "set_paused_response",
     // DB console — resource drivers (ADB over HTTP) live in flowr-ce.
     "query_resource",
+    // Right to erasure — agent memory spaces live in flowr-ce (`agent_space::erasure`).
+    "forget_memory",
 ];
 
 pub fn is_agent_runtime_tool(name: &str) -> bool {

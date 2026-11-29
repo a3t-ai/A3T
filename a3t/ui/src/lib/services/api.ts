@@ -1002,6 +1002,24 @@ export type CatalogueEntry = { id: string; label: string; tools?: string[]; acti
 export const securityCatalogue = () => request<{ verbs: Record<string, string>; permissions: CatalogueEntry[] }>('/security/catalogue');
 
 const ag = (id: string, rest = '') => `/agents/${encodeURIComponent(id)}${rest}`;
+
+/** Right to erasure (UAT A4): forget a person or a subject in an agent's memory or a project's. */
+export type EraseAsk = { by: 'person' | 'subject'; target: string; mentions?: boolean; reason?: string; confirm?: boolean };
+export type ErasePlace = { namespace: string; kind: 'agent' | 'branch' | 'project' | 'person'; agent: string | null; total: number;
+  counts?: Record<string, number>; forgotten?: Record<string, number>; remaining?: Record<string, number> };
+export type EraseReceipt = { id: string; at: string; status: 'done' | 'incomplete'; total: number; remaining: number; reason: string; note: string;
+  requested_by: { user: string; role: string; impersonated_by: string | null }; places: ErasePlace[];
+  scope?: { kind: string; project: string; agent?: string | null }; by?: string; target?: string };
+export type EraseAnswer = { scope: { kind: 'agent' | 'project'; project: string; agent: string | null }; by: 'person' | 'subject';
+  target: { user_id?: string; email?: string | null; subject?: string }; mentions: boolean; role: string;
+  preview?: boolean; places?: ErasePlace[]; total?: number; receipt?: EraseReceipt; receipt_error?: string };
+export type EraseScope = { agent: string } | { project: string };
+const eraseBase = (s: EraseScope) => 'agent' in s ? ag(s.agent, '/memory') : `/projects/${encodeURIComponent(s.project)}/memory`;
+export const memoryErasure = {
+  /** Without `confirm`, a preview: how many records each memory space holds. */
+  erase: (s: EraseScope, ask: EraseAsk) => request<EraseAnswer>(`${eraseBase(s)}/erase`, { method: 'POST', body: JSON.stringify(ask) }),
+  receipts: (s: EraseScope) => request<{ erasures: EraseReceipt[] }>(`${eraseBase(s)}/erasures`),
+};
 export const agentSpaceApi = {
   memory: (id: string) => request<{ namespace: string | null; own: boolean; resource: string }>(ag(id, '/memory')),
   register: (id: string) => request(ag(id, '/memory'), { method: 'PUT', body: JSON.stringify({ namespace: id }) }),

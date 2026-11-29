@@ -216,13 +216,14 @@
         "shape": {
           "type": "Record",
           "attributes": {
+            "own_project": {
+              "type": "EntityOrCommon",
+              "name": "Bool",
+              "required": false
+            },
             "type": {
               "type": "EntityOrCommon",
               "name": "String",
-              "required": false
-            },
-            "own_project": {
-              "type": "Boolean",
               "required": false
             }
           }
@@ -506,6 +507,21 @@
         }
       },
       "memory:branch": {
+        "appliesTo": {
+          "resourceTypes": [
+            "Agent"
+          ],
+          "principalTypes": [
+            "User",
+            "Agent",
+            "Service"
+          ],
+          "context": {
+            "type": "A3tContext"
+          }
+        }
+      },
+      "memory:erase": {
         "appliesTo": {
           "resourceTypes": [
             "Agent"

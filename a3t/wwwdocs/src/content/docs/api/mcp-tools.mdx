@@ -139,6 +139,14 @@ Reading a run needs read access to its project; starting one needs run access; d
 
 To change a resource's config, use `PUT /registry/resources/{project}/{name}` ([HTTP API › Resources](../http/#resources)).
 
+## Memory: right to erasure
+
+| Tool | What it does | Arguments |
+|---|---|---|
+| `forget_memory` | Forgets what an agent's memory (and its branches) or a whole project's holds about a person or a subject. Without `confirm` it previews the count per memory space and type; with `confirm: true` it forgets them and returns the receipt (what, where, how many, by whom, when; and what a read finds after). Forgotten records are ADB tombstones: no read returns them, history is kept. For SuperAdmin, platform SecurityAdmin and the owner org's admins and security admins (in a personal space, its owner) | `agent_id` or `project`; `by`: `person` (`target` = user id or email) or `subject` (`target` = an entity key such as `person:dana`, or a value); `mentions` (also records whose text mentions it); `reason`; `confirm` |
+
+The same over HTTP: `POST /agents/{id}/memory/erase` or `POST /projects/{project}/memory/erase` with the same body, and the receipts at `GET …/memory/erasures`.
+
 ## Triggers
 
 A trigger fires on a webhook, a schedule, an ADB topic or a platform event, and sends to its targets. See [Triggers](../../console/triggers/).
