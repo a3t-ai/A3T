@@ -1203,9 +1203,29 @@ async fn policies_test_handler(
     principal: Option<Extension<flowr_policy::Principal>>,
     axum::Json(body): axum::Json<PolicyTestRequest>,
 ) -> impl IntoResponse {
-    if !is_infosec(principal.as_ref().map(|e| &e.0)) {
-        return (axum::http::StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({ "error": "SuperAdmin or SecurityAdmin role required" }))).into_response();
+    let Some(axum::Extension(caller)) = principal else {
+        return (axum::http::StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({ "error": "Sign in first." }))).into_response();
+    };
+    // Platform InfoSec tests anything. Whoever manages a project's security (its
+    // org's admins and security admins, a personal project's owner) tests calls
+    // about that project — its agents' too — and drafts for that project only.
+    if !is_infosec(Some(&caller)) {
+        let probe = flowr_policy::ExecutionRequest {
+            principal: body.principal.clone(),
+            action: flowr_policy::actions::mcp_call(),
+            resource: flowr_policy::Resource { type_name: body.resource.type_name.clone(), id: body.resource.id.clone(), attributes: body.resource.attributes.clone() },
+            context: Default::default(), attributes: Default::default(), params: serde_json::Value::Null,
+        };
+        let project = flowr_policy::namespace::request_namespace(&probe);
+        let drafts_ok = body.draft_policies.is_empty() || body.draft_namespace.is_some() && body.draft_namespace == project;
+        let manages = match &project {
+            Some(p) => flowr_ce::org_policy::manages_project_security(state.storage.as_ref(), &caller, p).await,
+            None => false,
+        };
+        if !manages || !drafts_ok {
+            return (axum::http::StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error":
+                "A test names a project whose security you manage (its org's admin or security admin, or the owner of a personal project); a draft is tried in that project. SuperAdmin and SecurityAdmin test anything." }))).into_response();
+        }
     }
     #[cfg(feature = "ee")]
     {

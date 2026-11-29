@@ -24,7 +24,7 @@ fn human() -> Principal {
 }
 
 fn agent_for_user() -> Principal {
-    Principal::Agent { via: vec![], session: None,
+    Principal::Agent { via: vec![], project: None, session: None,
         memory_branch: None,
         agent_id: AgentId("pc-crawler-7".into()),
         on_behalf_of: Some("user::sriram".into()),
@@ -39,7 +39,7 @@ fn agent_for_user() -> Principal {
 
 fn agent_ambient() -> Principal {
     // No on_behalf_of — ambient trust, which the baseline refuses.
-    Principal::Agent { via: vec![], session: None, memory_branch: None, agent_id: AgentId("rogue".into()), on_behalf_of: None, flow_id: None, roles: vec![], owner: None }
+    Principal::Agent { via: vec![], project: None, session: None, memory_branch: None, agent_id: AgentId("rogue".into()), on_behalf_of: None, flow_id: None, roles: vec![], owner: None }
 }
 
 #[tokio::test]
@@ -473,7 +473,7 @@ async fn template_ceiling_enforces_exposed_intersect_enabled() {
     // Same agent, same tools, run by SOMEONE ELSE → denied. A user who did not
     // configure the agent cannot talk it out of its limits, so the ceiling is
     // still a real boundary for everyone but its owner.
-    let not_the_owner = Principal::Agent { via: vec![], session: None,
+    let not_the_owner = Principal::Agent { via: vec![], project: None, session: None,
         memory_branch: None,
         agent_id: AgentId("pc-crawler-7".into()),
         on_behalf_of: Some("user::someone-else".into()),
@@ -745,7 +745,7 @@ async fn an_agent_may_not_read_a_users_session_even_on_their_behalf() {
 // getting it wrong turns the chat approval card into a privilege-escalation path.
 
 fn agent_with_roles(roles: &[&str]) -> Principal {
-    Principal::Agent { via: vec![], session: None,
+    Principal::Agent { via: vec![], project: None, session: None,
         memory_branch: None,
         agent_id: AgentId("dev-agent".into()),
         on_behalf_of: Some("usr-sriram".into()),
@@ -807,7 +807,7 @@ async fn a_triggered_run_is_never_asked() {
 // fact about the human, and the owner is the authority over it.
 
 fn agent_with_ceiling(roles: &[&str], exposed: &[&str]) -> (Principal, serde_json::Map<String, serde_json::Value>) {
-    let p = Principal::Agent { via: vec![], session: None,
+    let p = Principal::Agent { via: vec![], project: None, session: None,
         memory_branch: None,
         agent_id: AgentId("mytestagent".into()),
         on_behalf_of: Some("usr-sriram".into()),

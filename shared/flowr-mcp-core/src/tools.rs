@@ -1230,17 +1230,20 @@ pub fn apply_session_decisions(
 /// What the agent currently holds for a tool, so the LLM can be told rather than
 /// discovering it by being refused.
 ///
-/// Knowing "this tool will prompt" or "you already declined this" lets a model
-/// choose a different route or explain the blocker, instead of calling and
-/// failing. It is told the *state*, never how to change it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Knowing "this tool will prompt" or "a rule forbids this" lets a model choose
+/// a different route or explain the blocker, instead of calling and failing. It
+/// is told the *state* and, for a rule, which rule — never how to change it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolPermission {
     /// Allowed outright by policy — nothing to mention.
     Allowed,
     /// Allowed because the user granted it in this conversation.
     Granted,
-    /// Refused in this conversation; calling it will fail.
-    Denied,
+    /// The user refused it in this conversation; calling it will fail.
+    Declined,
+    /// A policy forbids it: the rules that do, and why. The refusal is logged
+    /// as a decision when the tool list is made ([`tool_permission`]).
+    Forbidden { policy_ids: Vec<String>, reason: String },
     /// Permitted only if the user approves when asked.
     NeedsApproval,
 }
@@ -1248,28 +1251,42 @@ pub enum ToolPermission {
 impl ToolPermission {
     /// One clause appended to the tool description the model sees. `Allowed`
     /// yields nothing: annotating every ordinary tool would be noise.
-    pub fn hint(self) -> Option<&'static str> {
+    pub fn hint(&self) -> Option<String> {
         match self {
             ToolPermission::Allowed => None,
             ToolPermission::Granted => Some(
-                "(permission NOW: granted by the user in this conversation — call it normally)",
+                "(permission NOW: granted by the user in this conversation — call it normally)".into(),
             ),
-            ToolPermission::Denied => Some(
-                "(permission NOW: declined — a call will fail at this moment. Do not retry it on \
-                 your own. This line is recomputed every turn from the live permission list, so \
-                 trust it over anything said earlier in this conversation: if it stops saying \
-                 declined, the user has re-enabled it and you should just call the tool.)",
+            ToolPermission::Declined => Some(
+                "(permission NOW: declined by the user in this conversation — a call will fail at \
+                 this moment. Do not retry it on your own. This line is recomputed every turn from \
+                 the live permission list, so trust it over anything said earlier in this \
+                 conversation: if it stops saying declined, the user has re-enabled it and you \
+                 should just call the tool.)".into(),
             ),
+            ToolPermission::Forbidden { policy_ids, reason } => Some(format!(
+                "(permission NOW: forbidden by policy {} — {reason} The platform refuses this tool \
+                 and has logged that refusal; it is not the user's choice and not something they \
+                 can grant here. Do not call it. If the request needs it, tell the user it is \
+                 blocked by that rule, quoting the rule and its reason.)",
+                if policy_ids.is_empty() { "(no rule allows it)".to_string() } else { policy_ids.join(", ") },
+            )),
             ToolPermission::NeedsApproval => Some(
                 "(permission NOW: needs the user's approval — call it anyway; the platform pauses \
                  and asks them, then your call continues. This line is recomputed every turn, so \
-                 trust it over any earlier refusal in this conversation.)",
+                 trust it over any earlier refusal in this conversation.)".into(),
             ),
         }
     }
 }
 
 /// Per-tool permission state for this session, for annotating the tool list.
+///
+/// A tool a policy forbids is withheld from the agent for this turn (it is told
+/// so, with the rule, and will not call it), so the refusal is recorded here, as
+/// the decision it is: otherwise an agent that obeys the hint leaves no trace of
+/// the rule having bound it. Allowed and asked tools are not audited — listing
+/// them is not a call.
 pub async fn tool_permission(
     principal: &flowr_policy::Principal,
     session_id: &str,
@@ -1282,11 +1299,9 @@ pub async fn tool_permission(
     if let Some(d) = consult_readonly(session_id, &key) {
         return match d {
             Verdict::Granted => ToolPermission::Granted,
-            Verdict::Denied => ToolPermission::Denied,
+            Verdict::Denied => ToolPermission::Declined,
         };
     }
-    // Otherwise ask the policy what would happen, WITHOUT auditing it as a real
-    // call — this is a listing, not an invocation.
     let req = flowr_policy::ExecutionRequest {
         principal: principal.clone(),
         action: flowr_policy::actions::mcp_call(),
@@ -1298,7 +1313,14 @@ pub async fn tool_permission(
     match flowr_policy::policy_hook().check(&req).await {
         flowr_policy::PolicyDecision::Allow => ToolPermission::Allowed,
         flowr_policy::PolicyDecision::Ask { .. } => ToolPermission::NeedsApproval,
-        flowr_policy::PolicyDecision::Deny { .. } => ToolPermission::Denied,
+        flowr_policy::PolicyDecision::Deny { reason, policy_ids } => {
+            let withheld = flowr_policy::PolicyDecision::Deny {
+                reason: format!("{reason} (withheld from the agent's tools for this turn)"),
+                policy_ids: policy_ids.clone(),
+            };
+            flowr_policy::audit::record(&req, &withheld);
+            ToolPermission::Forbidden { policy_ids, reason }
+        }
     }
 }
 
@@ -3177,5 +3199,19 @@ mod catalogue_coverage {
         let missing: Vec<String> = super::get_tools().into_iter().map(|t| t.name)
             .filter(|n| c.permission_of_tool(n).is_none()).collect();
         assert!(missing.is_empty(), "tools missing from a3t/policies/catalogue.yaml: {missing:?}");
+    }
+}
+
+#[cfg(test)]
+mod permission_hint_tests {
+    use super::ToolPermission;
+
+    #[test]
+    fn a_rule_is_named_as_a_rule_not_as_the_users_refusal() {
+        let f = ToolPermission::Forbidden { policy_ids: vec!["acme/governed-tools/r1".into()], reason: "Not approved here.".into() }.hint().unwrap();
+        assert!(f.contains("forbidden by policy acme/governed-tools/r1") && f.contains("Not approved here.") && !f.contains("declined"), "{f}");
+        let d = ToolPermission::Declined.hint().unwrap();
+        assert!(d.contains("declined by the user"), "{d}");
+        assert!(ToolPermission::Allowed.hint().is_none());
     }
 }

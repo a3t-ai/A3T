@@ -118,6 +118,8 @@ pub fn project_of(req: &ExecutionRequest) -> Option<String> {
         .or_else(|| p.get("arguments").and_then(|i| from(i)))
         .or_else(|| s(req.resource.attributes.get("namespace")))
         .or_else(|| req.resource.id.split_once('/').map(|(ns, _)| ns.to_string()).filter(|ns| !ns.is_empty() && !ns.contains(':')))
+        // An agent's call that names no project is about the agent's own.
+        .or_else(|| req.principal.agent_project().map(str::to_string))
 }
 
 /// Ring-buffer capacity (records; oldest evicted).
@@ -233,7 +235,7 @@ mod tests {
     #[test]
     fn records_allow_and_deny() {
         let req = ExecutionRequest {
-            principal: Principal::Agent { via: vec![], session: None,
+            principal: Principal::Agent { via: vec![], project: None, session: None,
                 memory_branch: None,
                 agent_id: AgentId("agt-1".into()),
                 on_behalf_of: Some("user::sriram".into()),

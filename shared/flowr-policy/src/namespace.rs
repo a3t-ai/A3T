@@ -184,7 +184,8 @@ pub fn request_namespace(req: &crate::ExecutionRequest) -> Option<String> {
             }
         }
     }
-    None
+    // An agent's call that names no project is about the agent's own project.
+    req.principal.agent_project().map(str::to_string)
 }
 
 /// The tenant roles that an access level carries.
@@ -213,7 +214,14 @@ pub fn with_tier(principal: &Principal, access: NsAccess) -> Principal {
     };
     let mut p = principal.clone();
     match &mut p {
-        Principal::Human { roles, .. } | Principal::Agent { roles, .. } => *roles = scope(roles),
+        Principal::Human { roles, .. } => *roles = scope(roles),
+        // An agent's authority only ever narrows (`Principal::agent_for`): the
+        // project tier of the person it acts for, but no role it was not given
+        // (its role ceiling stays in force).
+        Principal::Agent { roles, .. } => {
+            let given = roles.clone();
+            *roles = scope(roles).into_iter().filter(|r| given.contains(r)).collect();
+        }
         Principal::Service { .. } => {}
     }
     p
@@ -248,6 +256,20 @@ mod scope_tests {
             attributes: Default::default(),
             params,
         }
+    }
+
+    #[test]
+    fn an_agents_call_is_about_its_project_and_never_widens_it() {
+        let agent = Principal::agent_for(crate::AgentId("agent:agent_acme_web_ops:s".into()),
+            &Principal::human("u", vec!["Admin".into(), "Operator".into(), "Viewer".into()]), None, None, Some(&["Viewer".to_string()]))
+            .in_project(Some("acme-web".into()));
+        let mut r = req(json!({}));
+        r.principal = agent.clone();
+        assert_eq!(request_namespace(&r).as_deref(), Some("acme-web"), "no project named: the agent's own");
+        assert_eq!(request_namespace(&crate::ExecutionRequest { params: json!({"namespace": "other"}), ..r.clone() }).as_deref(), Some("other"), "a project the call names wins");
+        // Write access in the project, but a Viewer ceiling: still Viewer.
+        assert_eq!(with_tier(&agent, NsAccess::Write).roles(), ["Viewer"]);
+        assert!(with_tier(&agent, NsAccess::None).roles().is_empty());
     }
 
     #[test]

@@ -20,11 +20,13 @@
   import { orgPolicy, securityPolicies, securityCatalogue, audit as auditApi, type PolicyBroken, type PolicyChange, type ReplayResult, type AuditVerify, type OrgPolicyFiles, type OrgSettings, type OrgGovernance, type CatalogueEntry } from '$lib/services/api';
 
   type Level = 'org' | 'personal' | 'project' | 'agent' | 'platform';
-  let { owner, level, ownerLabel = '', project = '', agent = null, orgId = '', canEdit: canEditProp = false, icon = 'PO', name, meta, tab = $bindable('rules'), platformCedar = '', settingsExtra, startNew = false }: {
+  let { owner, level, ownerLabel = '', project = '', agent = null, agentProject = '', orgId = '', canEdit: canEditProp = false, icon = 'PO', name, meta, tab = $bindable('rules'), platformCedar = '', settingsExtra, startNew = false }: {
     /// The owner's key: an org slug, a personal handle, or agent:<id> ('' for the platform).
     owner: string; level: Level; ownerLabel?: string;
     /// A project's rules are its owner's, opened filtered to it; new rules apply to it.
     project?: string;
+    /// The project of that agent (its tests are about it).
+    agentProject?: string;
     /// An agent's own rules (owner is agent:<id>).
     agent?: string | null;
     /// The org's id (its decision log), for an org or an org's project.
@@ -160,7 +162,7 @@
   let pAbort: AbortController | null = null;
   async function askPolicy() {
     pBusy = true; pErr = ''; pDraft = null; pReplay = null; pAbort = new AbortController();
-    const r = await draftPolicy(owner, pDesc.trim(), { projects: project ? [project] : files?.projects ?? [], files: (files?.files ?? []).map((f) => f.path), roles: ruleRoles }, pAbort.signal);
+    const r = await draftPolicy(owner, pDesc.trim(), { projects: project ? [project] : files?.projects ?? [], files: (files?.files ?? []).map((f) => f.path), roles: ruleRoles, project: !agent && project ? project : undefined }, pAbort.signal);
     pBusy = false;
     if (!r.ok) { pErr = r.error; return; }
     pDraft = r.draft;
@@ -258,6 +260,9 @@
 
   // ── Test: a dry run against what is live (InfoSec: the server decides who may) ──
   const infosec = isInfosec();
+  /// InfoSec tests anything; whoever manages these rules (an org's admins and
+  /// security admins, a personal space's owner) tests calls about its projects.
+  const canTest = $derived(infosec || canEdit);
   const ACTIONS = ['mcp:call', 'tool:invoke', 'resource:create', 'resource:update', 'resource:delete', 'llm:call', 'flow:start', 'flow:deploy'];
   const RES_TYPES = ['Tool', 'Resource', 'Llm', 'Flow', 'Runtime'];
   let users = $state<TestPerson[]>([]);
@@ -269,10 +274,10 @@
   async function runTest() {
     busy = 'test'; testRes = null;
     // An agent's rules: decided as that agent, acting for the person picked.
-    const p = await testPrincipal(tUser, agent ? { agent_id: agent } : undefined);
+    const p = await testPrincipal(tUser, agent ? { agent_id: agent, project: agentProject || undefined } : undefined);
     if ('error' in p) { busy = ''; testRes = { error: p.error }; return; }
     const principal = p.principal;
-    const ns = tProject || undefined;
+    const ns = (agent ? agentProject : tProject) || undefined;
     const r = await securityPolicies.test({ principal, action: tAction, resource: { type: tType, id: tId, ...(ns ? { attributes: { namespace: ns } } : {}) }, include_registry: true });
     busy = ''; testRes = r.ok ? r.data : { error: r.error ?? `HTTP ${r.status}` };
   }
@@ -491,7 +496,7 @@
 {#snippet test()}
   <div class="card">
     <div class="card-head"><h3>1 · The request</h3><span>{agent ? `${who_}, acting for someone` : 'who, doing what, to what'}</span></div>
-    {#if !infosec}<p class="dim">Trying a decision is for SuperAdmin and SecurityAdmin; the decisions themselves are under Decisions.</p>
+    {#if !canTest}<p class="dim">Trying a decision is for whoever manages these rules (an org's admins and security admins, a personal space's owner) and platform InfoSec; the decisions themselves are under Decisions.</p>
     {:else}
       <div class="fields">
         <label class="fld">{agent ? 'Acting for' : 'As'}<select bind:value={tUser} onfocus={loadUsers}><option value="">Pick a person…</option>{#each users as u (u.id)}<option value={u.id}>{u.email ?? u.username}</option>{/each}</select></label>

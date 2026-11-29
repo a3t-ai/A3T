@@ -65,7 +65,7 @@
     const d = DOES.find((x) => x.k === does)!;
     running = true; result = null;
     const all = live.tools.flatMap((s) => s.tools);
-    const self = { agent_id: `agent:${agent.id}:policy-test`, owner: agent.created_by || undefined, flow_id: f.target || undefined };
+    const self = { agent_id: `agent:${agent.id}:policy-test`, owner: agent.created_by || undefined, flow_id: f.target || undefined, project: agent.namespace || undefined };
     let principal: any;
     if (asWho === 'role') {
       principal = { kind: 'agent', ...self, on_behalf_of: caller.trim() || undefined, roles: [role] };
@@ -85,7 +85,7 @@
       ...(agent.namespace ? { draft_namespace: agent.namespace } : {}),
     });
     running = false;
-    result = r.ok ? r.data : { error: r.status === 403 ? 'Only security admins can run policy tests.' : r.error ?? `HTTP ${r.status}` };
+    result = r.ok ? r.data : { error: r.status === 403 ? 'Policy tests are run by whoever manages its project\'s security (its org\'s admins and security admins, the owner of a personal project) and platform InfoSec.' : r.error ?? `HTTP ${r.status}` };
   }
   const verdict = $derived(!result || result.error ? null : result.allowed ? 'allowed' : result.scopes?.length || /ask/i.test(result.decision ?? '') ? 'ask' : 'denied');
 </script>
