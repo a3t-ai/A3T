@@ -65,7 +65,8 @@
     const d = DOES.find((x) => x.k === does)!;
     running = true; result = null;
     const all = live.tools.flatMap((s) => s.tools);
-    const self = { agent_id: `agent:${agent.id}:policy-test`, owner: agent.created_by || undefined, flow_id: f.target || undefined, project: agent.namespace || undefined };
+    // The agent as policy names it: its own id (its rules are scoped to it), as at run time.
+    const self = { agent_id: agent.id, owner: agent.created_by || undefined, flow_id: f.target || undefined, project: agent.namespace || undefined };
     let principal: any;
     if (asWho === 'role') {
       principal = { kind: 'agent', ...self, on_behalf_of: caller.trim() || undefined, roles: [role] };
@@ -79,7 +80,7 @@
       action: d.action,
       // In its project: that project's policies decide, over the platform's.
       resource: { type: d.type, id: target.trim(), ...(agent.namespace ? { attributes: { namespace: agent.namespace } } : {}) },
-      attributes: does === 'tool' ? { template: { exposedTools: all, ...(f.tools ? { enabledTools: f.tools } : {}) } } : {},
+      attributes: { template: { agent: agent.id, ...(does === 'tool' ? { exposedTools: all, ...(f.tools ? { enabledTools: f.tools } : {}) } : {}) } },
       draft_policies: draft.trim() ? [draft] : [],
       include_registry: withSaved,
       ...(agent.namespace ? { draft_namespace: agent.namespace } : {}),
