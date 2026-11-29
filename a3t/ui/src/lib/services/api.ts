@@ -687,6 +687,17 @@ export const opsApi = {
     request(`/ops/runtimes/${enc(name)}/paused-response`, { method: 'PUT', body: JSON.stringify({ status }) }),
 };
 
+/** `GET /canvas/agents/:id`: what deploying one agent involves. */
+export interface AgentDeployView {
+  agent: { id: string; name: string; project: string; agentRef: string; flowRef: string };
+  canvas: { namespace: string; name: string; summary: any; spec: any } | null;
+  placement: { placedRuntime: string | null; matched: boolean; mode: string; namespace: string; error?: string } | null;
+  deployment: { id: string; runtime: string; state: string; canvas: string; mode: string; deployedAt: string; deployedBy: string } | null;
+  /** The one space every instance reads and writes; `own: false` = its template's memory. */
+  memory: { resource: string; namespace: string | null; own: boolean; defaultNamespace?: string };
+  presets: { namespace: string; name: string; description: string; mode: string; scaling: any; session: string }[];
+}
+
 // ── Canvas / deployment (flow deployment metadata) ──
 export const canvasApi = {
   /** List registered runtime pools (type_ref=runtime resources, typed). */
@@ -697,9 +708,18 @@ export const canvasApi = {
   /** Deploy a flow (CE: logical placement; EE: controller orchestration). */
   deploy: (ns: string, name: string) =>
     request(`/canvas/flows/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/deploy`, { method: 'POST' }),
-  /** Deploy a specific canvas resource (an agent's bound canvas) by name. */
+  /** Deploy a stored canvas by name (a flow's or an agent's). */
   deployResource: (ns: string, name: string) =>
     request(`/canvas/canvases/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/deploy`, { method: 'POST' }),
+  // ── Agents are deploy targets: each through a canvas of its own ──
+  /** An agent's deployment: its canvas, where it lands, its live record, its one memory space, the presets. */
+  agent: (id: string) => request<AgentDeployView>(`/canvas/agents/${encodeURIComponent(id)}`, { method: 'GET' }),
+  /** Make or change an agent's canvas: `spec` replaces it, `from` copies a preset's shape. */
+  putAgent: (id: string, body: { spec?: any; from?: string } = {}) =>
+    request<AgentDeployView>(`/canvas/agents/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  /** Deploy an agent (its canvas made first, from the body, when it has none). */
+  deployAgent: (id: string, body: { spec?: any; from?: string } = {}) =>
+    request<any>(`/canvas/agents/${encodeURIComponent(id)}/deploy`, { method: 'POST', body: JSON.stringify(body) }),
   /** Live deployment status from the A3T controller (EE); empty in CE. */
   deployments: () => request('/canvas/deployments', { method: 'GET' }),
   /** The published CanvasSpec JSON Schema (single source for authoring/verification). */

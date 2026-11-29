@@ -65,8 +65,11 @@ pub fn decide(namespace: &str, flow: &str) -> Route {
 }
 
 fn deployed_on(flow_ref: &str) -> Vec<String> {
+    // The flow's own deployments only: an agent deployed on a shared turn flow
+    // must not move every other agent's (and the flow's own) runs onto its runtime.
     crate::ops::deployments_of_flow(flow_ref)
         .into_iter()
+        .filter(|d| d.kind == "flow")
         .map(|d| d.runtime)
         .filter(|r| !r.is_empty() && !r.starts_with('('))
         .collect()

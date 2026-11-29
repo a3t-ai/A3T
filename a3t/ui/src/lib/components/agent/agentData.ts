@@ -129,12 +129,13 @@ export type Placement = {
   host: { cpu?: number; cpuLimit?: number; memUsed?: number; memLimit?: number } | null;
 };
 /// Where it is deployed and how that deployment is doing (the ops overview).
-export async function placementOf(agent: AgentRec, f: Facts): Promise<{ placement: Placement | null; error: string }> {
+export async function placementOf(agent: AgentRec, _f: Facts): Promise<{ placement: Placement | null; error: string }> {
   const r = await opsApi.overview();
   if (!r.ok) return { placement: null, error: r.error ?? 'Runtime overview unavailable' };
   const host = r.data?.host;
   const h = host ? { cpu: host.cpu?.coresUsed, cpuLimit: host.cpu?.limitCores, memUsed: host.memory?.usedBytes, memLimit: host.memory?.limitBytes } : null;
-  const match = (row: any) => row?.deployment && (row.deployment.agentRef === agent.id || row.deployment.agentRef?.endsWith(`/${agent.id}`) || (!!f.target && row.deployment.flowRef === f.target && row.deployment.kind === 'agent'));
+  // Its own deployment only: agents share turn flows, so a flow match would be another agent's.
+  const match = (row: any) => row?.deployment?.kind === 'agent' && row.deployment.target === agent.id;
   for (const rt of r.data?.runtimes ?? []) {
     const row = (rt.deployments ?? []).find(match);
     if (row) return { placement: { id: row.deployment.id ?? '', runtime: rt.runtime?.name ?? '', runtimeState: rt.state, serving: row.serving, deploymentState: row.deployment.state, canvas: row.deployment.canvas, stats: row.stats ?? null, host: h }, error: '' };

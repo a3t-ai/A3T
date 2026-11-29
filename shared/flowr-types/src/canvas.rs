@@ -79,8 +79,10 @@ pub struct CanvasSpec {
     /// Human description — shown in the canvas picker to choose a preset.
     #[serde(default)]
     pub description: String,
-    /// The agent this canvas is bound to (`namespace/id`), set when a preset is
-    /// cloned for an agent. Empty on presets. Two-way with `agent.variables.canvasRef`.
+    /// The agent this canvas deploys (`<project>/<agent-id>`); empty for a flow's
+    /// canvas or a preset. An agent canvas runs the agent's turn flow (`flowRef`)
+    /// for that one agent: it is the agent's deployment, and the only place the
+    /// binding is recorded (the agent record does not point back).
     #[serde(default)]
     pub agent_ref: String,
     /// Whether this is a SHARED preset — a published deployment shape other flows
@@ -316,6 +318,11 @@ impl CanvasSpec {
         if !self.agent_ref.is_empty() && self.agent_ref.split_once('/').is_none() {
             errs.push(format!("spec.agentRef must be 'namespace/name', got '{}'", self.agent_ref));
         }
+        // An agent canvas deploys the agent: it needs the turn flow the agent runs
+        // on, or it would be a preset that looks bound.
+        if !self.agent_ref.is_empty() && self.flow_ref.is_empty() {
+            errs.push("spec.agentRef is set, so spec.flowRef (the agent's turn flow) must be too".into());
+        }
         if self.lifecycle.scaling.max < self.lifecycle.scaling.min {
             errs.push("lifecycle.scaling.max must be >= min".into());
         }
@@ -325,6 +332,19 @@ impl CanvasSpec {
             }
         }
         errs
+    }
+
+    /// The agent id this canvas deploys, if it is an agent's.
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_ref.rsplit_once('/').map(|(_, id)| id).filter(|id| !id.is_empty())
+    }
+
+    /// The project the deployment belongs to: an agent's own project (agents
+    /// share platform turn flows, so the flow's namespace says nothing), else
+    /// the flow's.
+    pub fn project(&self) -> Option<&str> {
+        let r = if self.agent_ref.is_empty() { &self.flow_ref } else { &self.agent_ref };
+        r.split_once('/').map(|(ns, _)| ns)
     }
 
     /// Whether this canvas can be deployed (a preset cannot — it has no flow).
@@ -449,6 +469,11 @@ pub fn apply_patch(base: &CanvasSpec, patch: &serde_json::Value) -> Result<Canva
 /// no `flowRef` is inert by design, so this is the moment the reference has to be
 /// well-formed.
 pub fn bind_to_flow(spec: &CanvasSpec, flow_ref: &str) -> Result<CanvasSpec, Vec<String>> {
+    // An agent's canvas runs the agent's own turn flow; it is changed through the
+    // agent (PUT /canvas/agents/:id), not re-pointed at another flow.
+    if !spec.agent_ref.is_empty() {
+        return Err(vec![format!("this canvas deploys agent '{}'; it is not bound to a flow", spec.agent_ref)]);
+    }
     if flow_ref.split_once('/').is_none() {
         return Err(vec![format!("flowRef must be 'namespace/name', got '{flow_ref}'")]);
     }
@@ -513,6 +538,19 @@ mod tests {
             default,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_agent_canvas_belongs_to_the_agents_project_and_needs_its_flow() {
+        let mut c = CanvasSpec { flow_ref: "a3t/tmpl_a3t_agent".into(), agent_ref: "acme-web/agt-1".into(), ..Default::default() };
+        assert_eq!(c.project(), Some("acme-web"));
+        assert_eq!(c.agent_id(), Some("agt-1"));
+        assert!(c.validate().is_empty());
+        assert!(bind_to_flow(&c, "acme-web/other").is_err(), "an agent canvas is not re-pointed at a flow");
+        c.flow_ref.clear();
+        assert!(!c.validate().is_empty(), "an agent canvas without its turn flow is refused");
+        let f = CanvasSpec { flow_ref: "acme-web/pay".into(), ..Default::default() };
+        assert_eq!((f.project(), f.agent_id()), (Some("acme-web"), None));
     }
 
     #[test]

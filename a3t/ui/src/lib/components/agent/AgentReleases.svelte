@@ -5,14 +5,15 @@
   /// nothing conflicts, or promoted to a new agent (evolve). Both are FlowR's
   /// /agents/{id}/versions and /branches, on the agent's memory space. Its
   /// deployment is real (deploy / undeploy; pausing is in Controls).
-  import { untrack, type Snippet } from 'svelte';
+  import { untrack } from 'svelte';
   import { opsApi, agentSpaceApi, type AgentVersion, type MemoryBranch } from '$lib/services/api';
   import { navigateTo } from '$lib/stores/panels.svelte.ts';
   import { factsOf, forksOf, envOf, ago, agentName, type AgentRec, type TemplateRec } from './agentData';
   import type { AgentLive } from './agentLive.svelte';
   import AgentTryIt from './AgentTryIt.svelte';
+  import AgentDeploy from './AgentDeploy.svelte';
 
-  let { agent, templates, allAgents, live, canEdit, onopen, onmade, onchanged, notDeployed, branchForm = $bindable(false) }: {
+  let { agent, templates, allAgents, live, canEdit, onopen, onmade, onchanged, ongo, branchForm = $bindable(false) }: {
     agent: AgentRec & { created_at?: string };
     templates: TemplateRec[];
     allAgents: AgentRec[];
@@ -23,8 +24,8 @@
     onmade: (id: string) => void;
     /// The deployment changed: reload what is shown.
     onchanged: () => void;
-    /// How to deploy it when it is not deployed (the page's profile picker).
-    notDeployed: Snippet;
+    /// Open another of its tabs.
+    ongo?: (tab: string) => void;
     branchForm?: boolean;
   } = $props();
 
@@ -172,11 +173,11 @@
           <button class="link" onclick={() => (confirmUndeploy = false)}>Cancel</button></span></div>
       {/if}
       {#if opMsg}<p class="err">{opMsg}</p>{/if}
-    {:else if !live.loading}
-      {@render notDeployed()}
     {/if}
     {#if live.placeErr}<p class="dim">{live.placeErr}</p>{/if}
   </div>
+
+  <AgentDeploy {agent} {canEdit} {onchanged} {ongo} />
 
   {#if err}<p class="err">{err}</p>{/if}
   {#if msg}<p class="ok">{msg}</p>{/if}

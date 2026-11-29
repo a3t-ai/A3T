@@ -526,12 +526,12 @@ async function loadAll(source: string): Promise<AppItem[]> {
   return [];
 }
 
-/// The Runtime console's drill-down: host → runtime → deployed agents and flows.
+/// The Runtime console's drill-down: runtime → the agents and flows deployed on
+/// it (by name), then the FlowR processes of the cluster (by what they serve —
+/// console, gateway, a runtime, a sandbox — with the pod name as detail).
 ///
 /// Ids are typed (`host:` / `rt:` / `dep:`) because the page shows a different
-/// view for each level. In CE every runtime lives in the one flowr pod, so there is
-/// a single host; with the EE controller each runtime gets its own pods, and the
-/// same tree will show them under their own hosts.
+/// view for each level.
 const DEP_STATUS: Record<string, string> = {
   serving: 'active', paused: 'paused', 'runtime-paused': 'paused', hibernated: 'hibernated', unplaced: 'degraded',
 };
@@ -556,36 +556,38 @@ async function runtimeTree(): Promise<AppItem[]> {
   const res = await opsApi.overview();
   if (!res.ok) throw new Error(res.error || 'Could not load runtimes');
   const d = res.data ?? {};
-  const host = d.host?.host || 'flowr';
-  // Every FlowR of the cluster (each reports itself), then the runtimes they share.
-  const hosts: any[] = (d.hosts ?? []).length ? d.hosts : [d.host ?? { host }];
-  const gib = (b?: number | null) => (b ? `${(b / 1073741824).toFixed(b > 10 * 1073741824 ? 0 : 1)} GiB` : '?');
-  const out: AppItem[] = hosts.map((h: any, i: number) => ({
-    id: `host:${h.host}`, label: h.host, badge: 'H', badgeStyle: BADGE.host, depth: 0,
-    sub: [h.node?.name ? `node ${h.node.name}` : 'FlowR', h.node?.memTotalBytes ? `${gib((h.node.memTotalBytes ?? 0) - (h.node.memAvailableBytes ?? 0))} of ${gib(h.node.memTotalBytes)} used` : '',
-      i === hosts.length - 1 ? `${(d.runtimes ?? []).length} runtimes` : ''].filter(Boolean).join(' · '),
-  }));
+  const out: AppItem[] = [];
   const dep = (row: any, depth: number): AppItem => ({
     id: `dep:${row.deployment.id}`,
-    label: row.deployment.target,
+    label: row.label || row.deployment.target,
     badge: row.deployment.kind === 'agent' ? 'A' : 'F',
     badgeStyle: row.deployment.kind === 'agent' ? BADGE.agent : BADGE.flow,
-    sub: `${row.deployment.kind} · ${row.serving.replace('-', ' ')}`,
+    sub: [row.deployment.kind, row.serving.replace('-', ' '), row.deployment.mode === 'isolated' ? 'own sandbox' : ''].filter(Boolean).join(' · '),
     status: DEP_STATUS[row.serving],
     depth,
   });
   for (const r of d.runtimes ?? []) {
     const labels = Object.entries(r.runtime.labels ?? {}).map(([k, v]) => `${k}=${v}`).join(' ');
+    const agents = r.deployments.filter((x: any) => x.deployment.kind === 'agent').length;
     out.push({
-      id: `rt:${r.runtime.name}`, label: r.runtime.name, badge: 'R', badgeStyle: BADGE.runtime, depth: 1,
-      sub: [`${r.deployments.length} deployed`, labels].filter(Boolean).join(' · '),
+      id: `rt:${r.runtime.name}`, label: r.runtime.name, badge: 'R', badgeStyle: BADGE.runtime, depth: 0,
+      sub: [`${agents} agent${agents === 1 ? '' : 's'}, ${r.deployments.length - agents} flow${r.deployments.length - agents === 1 ? '' : 's'}`, labels].filter(Boolean).join(' · '),
       status: r.state,
     });
-    for (const row of r.deployments) out.push(dep(row, 2));
+    for (const row of r.deployments) out.push(dep(row, 1));
   }
   if ((d.unplaced ?? []).length) {
-    out.push({ id: 'rt:__unplaced', label: 'Unplaced', badge: '?', badgeStyle: BADGE.host, depth: 1, sub: 'runtime was removed', status: 'degraded' });
-    for (const row of d.unplaced) out.push(dep(row, 2));
+    out.push({ id: 'rt:__unplaced', label: 'Unplaced', badge: '?', badgeStyle: BADGE.host, depth: 0, sub: 'runtime was removed', status: 'degraded' });
+    for (const row of d.unplaced) out.push(dep(row, 1));
+  }
+  // The processes the runtimes run in, named for what they serve.
+  const hosts: any[] = (d.hosts ?? []).length ? d.hosts : d.host ? [d.host] : [];
+  const gib = (b?: number | null) => (b ? `${(b / 1073741824).toFixed(b > 10 * 1073741824 ? 0 : 1)} GiB` : '?');
+  for (const h of hosts) {
+    out.push({
+      id: `host:${h.host}`, label: h.label || 'FlowR', badge: 'H', badgeStyle: BADGE.host, depth: 0,
+      sub: [h.host, h.node?.name ? `node ${h.node.name}` : '', h.memory?.usedBytes ? `${gib(h.memory.usedBytes)} used` : ''].filter(Boolean).join(' · '),
+    });
   }
   return out;
 }

@@ -335,10 +335,16 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
         .unwrap_or_else(|| crate::agent_space::ORG_ADB.to_string());
     let topic = canvas_topic(&ns, &name);
     let id = format!("runtime-{ns}-{name}");
+    // An agent's deployment (`A3T_AGENT`): each message is a turn of that agent,
+    // not an agentless run of its turn flow (which would answer as the assistant).
+    let target = match std::env::var("A3T_AGENT").ok().filter(|a| !a.is_empty()) {
+        Some(agent_id) => TriggerTarget::A3tAgent { agent_id, message: None, conversation: None },
+        None => TriggerTarget::Workflow { namespace: fns.to_string(), name: fname.to_string(), input_mapping: None },
+    };
     let manager = flowr_ce_agents::trigger_manager();
     if let Some(t) = manager.get(&id).await {
         let same = matches!(&t.config, TriggerConfig::AdbTopic { resource: r, topic: tp, .. } if *r == resource && *tp == topic)
-            && matches!(t.targets.as_slice(), [TriggerTarget::Workflow { namespace, name, .. }] if namespace == fns && name == fname);
+            && t.targets.len() == 1 && same_target(&t.targets[0], &target);
         if same {
             info!(trigger = %id, topic = %topic, flow = %flow, "runtime: canvas trigger restored");
             return;
@@ -351,10 +357,10 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
         name: format!("canvas {ns}/{name}"),
         namespace: ns.clone(),
         config: TriggerConfig::AdbTopic { resource, topic: topic.clone(), filter: None, message_template: None, subscription: None },
-        targets: vec![TriggerTarget::Workflow { namespace: fns.to_string(), name: fname.to_string(), input_mapping: None }],
+        targets: vec![target],
         enabled: true,
         status: Default::default(),
-        description: Some("Runs the deployed flow once per message on the canvas topic (a3t-controller runtime).".into()),
+        description: Some("Runs the deployed flow (or agent) once per message on the canvas topic (a3t-controller runtime).".into()),
         display_name: None,
     };
     match manager.create(trigger).await {
@@ -366,6 +372,16 @@ async fn runtime_trigger(storage: &Arc<dyn StorageBackend>) {
             }
         }
         Err(e) => warn!(trigger = %id, error = %e, "runtime: canvas trigger not created"),
+    }
+}
+
+/// Whether two runtime-trigger targets deliver to the same place.
+fn same_target(a: &flowr_ce_agents::triggers::types::TriggerTarget, b: &flowr_ce_agents::triggers::types::TriggerTarget) -> bool {
+    use flowr_ce_agents::triggers::types::TriggerTarget as T;
+    match (a, b) {
+        (T::Workflow { namespace: n1, name: f1, .. }, T::Workflow { namespace: n2, name: f2, .. }) => n1 == n2 && f1 == f2,
+        (T::A3tAgent { agent_id: a1, .. }, T::A3tAgent { agent_id: a2, .. }) => a1 == a2,
+        _ => false,
     }
 }
 

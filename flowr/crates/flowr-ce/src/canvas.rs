@@ -7,6 +7,8 @@
 //! - `GET  /canvas/runtimes`                    — list runtime pools
 //! - `GET  /canvas/flows/:ns/:name/placement`   — dry-run: resolved canvas + chosen runtime
 //! - `POST /canvas/flows/:ns/:name/deploy`      — CE logical placement (no k8s yet)
+//! - `POST /canvas/canvases/:ns/:name/deploy`   — deploy a stored canvas (a flow's or an agent's)
+//! - `GET|PUT /canvas/agents/:id`, `POST /canvas/agents/:id/deploy` — an agent as a deploy target
 //!
 //! In CE this is a *logical* placement: it validates the canvas and resolves the
 //! target runtime (label mapping), but does not orchestrate containers — that is
@@ -45,6 +47,9 @@ pub fn canvas_router(storage: Arc<dyn StorageBackend>) -> Router {
         .route("/presets", get(list_presets))
         .route("/presets/:ns/:name/clone", post(clone_preset))
         .route("/canvases/:ns/:name/bind", post(bind_canvas))
+        // Agents are deploy targets too: each through a canvas of its own.
+        .route("/agents/:id", get(get_agent_deploy).put(put_agent_canvas))
+        .route("/agents/:id/deploy", post(deploy_agent))
         .with_state(state)
 }
 
@@ -350,6 +355,7 @@ pub(crate) async fn op_deploy_flow(
             pin_runtime(storage, &format!("{ns}/{name}"), rt).await?;
         }
     }
+    let (canvas, spec) = resolve_flow_canvas(storage, ns, name).await?;
     if !p.get("matched").and_then(|v| v.as_bool()).unwrap_or(false) {
         return Err(format!(
             "no runtime matches this flow's placement selector — available: {}",
@@ -370,7 +376,7 @@ isolation requires the EE controller."),
     }
     // Leave a record behind. Without one there is nothing to list, pause or
     // undeploy later — which is exactly how deployments used to vanish.
-    let rec = record_deployment(storage, by, ns, name, runtime).await?;
+    let rec = record_deployment(storage, by, &canvas, &spec, None).await?;
     if let Some(obj) = p.as_object_mut() {
         obj.insert("deployment".to_string(), rec);
     }
@@ -378,27 +384,33 @@ isolation requires the EE controller."),
     Ok(p)
 }
 
-/// Write the deployment record for a placement that just succeeded.
+/// Write the deployment record for a placement that just succeeded: placed from
+/// `spec`, the canvas stored as `canvas` (`ns/name`; empty for an inline or
+/// default canvas).
 async fn record_deployment(
     storage: &dyn StorageBackend,
     by: &str,
-    ns: &str,
-    name: &str,
+    canvas: &str,
+    spec: &CanvasSpec,
     runtime: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    let (rt, eff_ns, mode) = placement_target(storage, ns, name, runtime)
+    let (rt, eff_ns, mode) = spec_target(storage, spec, runtime)
         .await
         .ok_or_else(|| "placement resolved but could not be recorded".to_string())?;
-    let d = crate::ops::record_deploy(storage, by, ns, name, &rt.name, &eff_ns, &mode).await?;
+    let d = crate::ops::record_deploy(storage, by, canvas, spec, &rt.name, &eff_ns, &mode).await?;
     Ok(serde_json::to_value(d).unwrap_or(json!({})))
+}
+
+/// The deployment record for a flow deployed from its own (resolved) canvas.
+async fn record_flow_deployment(storage: &dyn StorageBackend, by: &str, ns: &str, name: &str) -> Result<serde_json::Value, String> {
+    let (canvas, spec) = resolve_flow_canvas(storage, ns, name).await?;
+    record_deployment(storage, by, &canvas, &spec, None).await
 }
 
 /// Record a runtime pin on the canvas bound to `flow_ref`.
 async fn pin_runtime(storage: &dyn StorageBackend, flow_ref: &str, runtime: &str) -> Result<(), String> {
-    let (cns, cname, spec) = stored_canvases(storage)
+    let (cns, cname, spec) = flow_canvas(storage, flow_ref)
         .await
-        .into_iter()
-        .find(|(_, _, s)| s.flow_ref == flow_ref)
         .ok_or_else(|| format!("no canvas is bound to {flow_ref} — bind one before choosing a runtime"))?;
     let pinned = apply_patch(&spec, &json!({ "placement": { "runtime": runtime } }))
         .map_err(|p| format!("cannot pin runtime: {}", p.join("; ")))?;
@@ -581,22 +593,39 @@ pub(crate) async fn placement_target(
     name: &str,
     runtime_override: Option<&str>,
 ) -> Option<(RuntimeSpec, String, String)> {
-    let mut spec = resolve_canvas(storage, ns, name).await.ok()?;
+    let spec = resolve_canvas(storage, ns, name).await.ok()?;
+    spec_target(storage, &spec, runtime_override).await
+}
+
+fn mode_str(m: flowr_types::canvas::PlacementMode) -> &'static str {
+    match m {
+        flowr_types::canvas::PlacementMode::Isolated => "isolated",
+        flowr_types::canvas::PlacementMode::Shared => "shared",
+    }
+}
+
+/// Where a canvas lands: the pool, the effective namespace and the mode, with an
+/// optional runtime pin applied on top. `None`: no runtime takes it.
+///
+/// The one placement rule for flows and agents alike — the gate, the record and
+/// the reschedule all read it, so they cannot disagree about where it goes.
+pub(crate) async fn spec_target(
+    storage: &dyn StorageBackend,
+    spec: &CanvasSpec,
+    runtime_override: Option<&str>,
+) -> Option<(RuntimeSpec, String, String)> {
+    let mut spec = spec.clone();
     if let Some(rt) = runtime_override.filter(|r| !r.is_empty()) {
         spec.placement.runtime = Some(rt.to_string());
     }
-    let runtimes = policy_runtimes(storage, &spec, ns, name).await;
+    let runtimes = policy_runtimes(storage, &spec).await;
     let placed = select_runtime(&spec.placement, &runtimes)?.clone();
     let effective_ns = if !spec.placement.namespace.is_empty() {
         spec.placement.namespace.clone()
     } else {
         placed.namespace.clone()
     };
-    let mode = match spec.placement.mode {
-        flowr_types::canvas::PlacementMode::Isolated => "isolated",
-        flowr_types::canvas::PlacementMode::Shared => "shared",
-    };
-    Some((placed, effective_ns, mode.to_string()))
+    Some((placed, effective_ns, mode_str(spec.placement.mode).to_string()))
 }
 
 /// Resolve where a flow would land and authorize that placement.
@@ -609,24 +638,28 @@ async fn gate_placement(
     ns: &str,
     name: &str,
 ) -> Result<(), axum::response::Response> {
-    let spec = match resolve_canvas(storage, ns, name).await {
-        Ok(s) => s,
+    match resolve_canvas(storage, ns, name).await {
+        Ok(spec) => gate_spec(storage, principal, &spec).await,
         // A canvas that will not resolve cannot be deployed either; let the
         // deploy path report that in its own words rather than as a denial.
-        Err(_) => return Ok(()),
-    };
-    let runtimes = policy_runtimes(storage, &spec, ns, name).await;
+        Err(_) => Ok(()),
+    }
+}
+
+/// Authorize placing `spec` where it would land (the `flow:deploy` decision).
+async fn gate_spec(
+    storage: &dyn StorageBackend,
+    principal: &flowr_policy::Principal,
+    spec: &CanvasSpec,
+) -> Result<(), axum::response::Response> {
+    let runtimes = policy_runtimes(storage, spec).await;
     let placed = select_runtime(&spec.placement, &runtimes);
     let effective_ns = if !spec.placement.namespace.is_empty() {
         spec.placement.namespace.clone()
     } else {
-        placed.map(|r| r.namespace.clone()).unwrap_or_else(|| ns.to_string())
+        placed.map(|r| r.namespace.clone()).unwrap_or_else(|| spec.project().unwrap_or("default").to_string())
     };
-    let mode = match spec.placement.mode {
-        flowr_types::canvas::PlacementMode::Isolated => "isolated",
-        flowr_types::canvas::PlacementMode::Shared => "shared",
-    };
-    authorize_deploy(principal, placed, &effective_ns, mode).await
+    authorize_deploy(principal, placed, &effective_ns, mode_str(spec.placement.mode)).await
 }
 
 /// Collect all registered runtime pools (`type_ref == "runtime"`) as typed specs.
@@ -649,29 +682,38 @@ pub(crate) async fn collect_runtimes(storage: &dyn StorageBackend) -> Vec<Runtim
     out
 }
 
-/// Find a standalone canvas resource (`type_ref == "canvas"`) whose `flowRef`
-/// targets `flow_ref`. Scans the usual namespaces; returns the first match.
-async fn find_canvas_by_flow_ref(storage: &dyn StorageBackend, flow_ref: &str) -> Option<CanvasSpec> {
-    for ns in &crate::registry::resource_namespaces(storage).await {
-        if let Ok(resources) = storage.resources().list(ns).await {
-            for r in resources {
-                if r.type_ref != "canvas" {
-                    continue;
-                }
-                if let Ok(spec) = serde_json::from_value::<CanvasSpec>(r.config.clone()) {
-                    if spec.flow_ref == flow_ref {
-                        return Some(spec);
-                    }
-                }
-            }
-        }
+/// The stored canvas a FLOW is deployed from: one whose `flowRef` targets it and
+/// that deploys no agent. Agents run on shared turn flows (`a3t/tmpl_a3t_agent`),
+/// so "the canvas whose flowRef is X" would otherwise pick up some agent's canvas.
+pub(crate) async fn flow_canvas(storage: &dyn StorageBackend, flow_ref: &str) -> Option<(String, String, CanvasSpec)> {
+    stored_canvases(storage)
+        .await
+        .into_iter()
+        .find(|(_, _, s)| s.flow_ref == flow_ref && s.agent_ref.is_empty())
+}
+
+/// A stored canvas by name, as a typed spec.
+pub(crate) async fn load_canvas(storage: &dyn StorageBackend, ns: &str, name: &str) -> Result<CanvasSpec, String> {
+    let res = storage
+        .resources()
+        .get(ns, name)
+        .await
+        .map_err(|e| format!("canvas '{ns}/{name}' not found: {e}"))?;
+    if res.type_ref != "canvas" {
+        return Err(format!("'{ns}/{name}' is type '{}', not 'canvas'", res.type_ref));
     }
-    None
+    serde_json::from_value(res.config).map_err(|e| format!("invalid canvas '{ns}/{name}': {e}"))
 }
 
 /// Resolve a flow's effective canvas: the inline block, the referenced canvas
 /// resource, a standalone canvas that targets this flow, or a default canvas.
 pub(crate) async fn resolve_canvas(storage: &dyn StorageBackend, ns: &str, name: &str) -> Result<CanvasSpec, String> {
+    resolve_flow_canvas(storage, ns, name).await.map(|(_, spec)| spec)
+}
+
+/// [`resolve_canvas`], with the stored canvas it came from (`ns/name`; empty for
+/// an inline or default canvas).
+pub(crate) async fn resolve_flow_canvas(storage: &dyn StorageBackend, ns: &str, name: &str) -> Result<(String, CanvasSpec), String> {
     let wf = storage
         .workflows()
         .get(ns, name)
@@ -687,30 +729,25 @@ pub(crate) async fn resolve_canvas(storage: &dyn StorageBackend, ns: &str, name:
         .and_then(|a| a.get("canvas"))
         .cloned();
 
-    let mut spec = match attachment {
+    let (id, mut spec) = match attachment {
         // No inline/ref on the flow — the canvas owns the flowRef, so look for a
         // standalone canvas resource whose flowRef targets this flow (the
         // K8s-native direction). Fall back to a default canvas if none exists.
-        None => find_canvas_by_flow_ref(storage, &flow_ref).await.unwrap_or_default(),
+        None => match flow_canvas(storage, &flow_ref).await {
+            Some((cns, cname, spec)) => (format!("{cns}/{cname}"), spec),
+            None => (String::new(), CanvasSpec::default()),
+        },
         Some(v) => {
             let att: CanvasAttachment =
                 serde_json::from_value(v).map_err(|e| format!("invalid metadata.a3t.canvas: {e}"))?;
             match att {
-                CanvasAttachment::Inline { inline } => *inline,
+                CanvasAttachment::Inline { inline } => (String::new(), *inline),
                 CanvasAttachment::Ref { r#ref: canvas_ref } => {
                     let (cns, cname) = canvas_ref
                         .split_once('/')
                         .ok_or_else(|| format!("canvas ref must be 'namespace/name', got '{canvas_ref}'"))?;
-                    let res = storage
-                        .resources()
-                        .get(cns, cname)
-                        .await
-                        .map_err(|e| format!("canvas resource '{canvas_ref}' not found: {e}"))?;
-                    if res.type_ref != "canvas" {
-                        return Err(format!("resource '{canvas_ref}' is type '{}', not 'canvas'", res.type_ref));
-                    }
-                    serde_json::from_value(res.config)
-                        .map_err(|e| format!("invalid canvas resource '{canvas_ref}': {e}"))?
+                    let spec = load_canvas(storage, cns, cname).await?;
+                    (canvas_ref.clone(), spec)
                 }
             }
         }
@@ -718,21 +755,33 @@ pub(crate) async fn resolve_canvas(storage: &dyn StorageBackend, ns: &str, name:
     if spec.flow_ref.is_empty() {
         spec.flow_ref = flow_ref;
     }
-    Ok(spec)
+    Ok((id, spec))
 }
 
-/// Resolve canvas + pick runtime, returning a JSON placement (shared by preview
-/// and deploy). `Err` is a ready-to-return HTTP response.
-/// Where a flow would land, as plain data.
-///
-/// Deliberately not axum-coupled: the MCP tool path needs the same answer as the
-/// HTTP route, and duplicating the resolution is how the two drift apart.
-/// The runtimes this canvas's flow may be placed on: the runtime policy
-/// (`access::eligible_runtimes`) — an isolated org or project runs only on its
-/// own runtimes, and nothing runs on another org's.
-async fn policy_runtimes(storage: &dyn StorageBackend, spec: &flowr_types::canvas::CanvasSpec, ns: &str, name: &str) -> Vec<RuntimeSpec> {
-    let (fns, fname) = spec.flow_ref.split_once('/').unwrap_or((ns, name));
-    crate::access::eligible_runtimes(fns, fname, collect_runtimes(storage).await).await
+/// The canvas a deployment was placed from: its recorded canvas, else its flow's.
+pub(crate) async fn deployment_canvas(storage: &dyn StorageBackend, d: &crate::ops::Deployment) -> Result<(String, CanvasSpec), String> {
+    if let Some((cns, cname)) = d.canvas.split_once('/') {
+        return Ok((d.canvas.clone(), load_canvas(storage, cns, cname).await?));
+    }
+    let (fns, fname) = d
+        .flow_ref
+        .split_once('/')
+        .ok_or_else(|| format!("deployment {} has no canvas or flow to place", d.id))?;
+    resolve_flow_canvas(storage, fns, fname).await
+}
+
+/// The runtimes a canvas may be placed on: the runtime policy
+/// (`access::eligible_runtimes`) of the project it belongs to — an isolated org
+/// or project runs only on its own runtimes, and nothing runs on another org's.
+/// An agent's project is the agent's, not its turn flow's.
+async fn policy_runtimes(storage: &dyn StorageBackend, spec: &CanvasSpec) -> Vec<RuntimeSpec> {
+    eligible_for(spec, collect_runtimes(storage).await).await
+}
+
+/// [`policy_runtimes`] over a given list.
+pub(crate) async fn eligible_for(spec: &CanvasSpec, runtimes: Vec<RuntimeSpec>) -> Vec<RuntimeSpec> {
+    let name = spec.agent_id().or_else(|| spec.flow_ref.split_once('/').map(|(_, n)| n)).unwrap_or_default();
+    crate::access::eligible_runtimes(spec.project().unwrap_or("default"), name, runtimes).await
 }
 
 pub(crate) async fn compute_placement(
@@ -754,26 +803,34 @@ pub(crate) async fn compute_placement_with(
     name: &str,
     runtime_override: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    let mut spec = resolve_canvas(storage, ns, name).await?;
+    let spec = resolve_canvas(storage, ns, name).await?;
+    placement_of(storage, &spec, runtime_override).await
+}
+
+/// Where a canvas would land, as plain data (preview and deploy answers).
+async fn placement_of(
+    storage: &dyn StorageBackend,
+    spec: &CanvasSpec,
+    runtime_override: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut spec = spec.clone();
     if let Some(rt) = runtime_override.filter(|r| !r.is_empty()) {
         spec.placement.runtime = Some(rt.to_string());
     }
-
     let errs = spec.validate();
     if !errs.is_empty() {
         return Err(format!("invalid canvas: {}", errs.join("; ")));
     }
-
-    let runtimes = policy_runtimes(storage, &spec, ns, name).await;
+    let runtimes = policy_runtimes(storage, &spec).await;
     let placed = select_runtime(&spec.placement, &runtimes);
     let effective_ns = if !spec.placement.namespace.is_empty() {
         spec.placement.namespace.clone()
     } else {
-        placed.map(|r| r.namespace.clone()).unwrap_or_else(|| ns.to_string())
+        placed.map(|r| r.namespace.clone()).unwrap_or_else(|| spec.project().unwrap_or("default").to_string())
     };
-
     Ok(json!({
         "flow": spec.flow_ref,
+        "agent": spec.agent_ref,
         "mode": spec.placement.mode,
         "namespace": effective_ns,
         "selector": spec.placement.runtime_selector,
@@ -781,6 +838,7 @@ pub(crate) async fn compute_placement_with(
         "matched": placed.is_some(),
         "availableRuntimes": runtimes.iter().map(|r| &r.name).collect::<Vec<_>>(),
         "scaling": spec.lifecycle.scaling,
+        "session": spec.lifecycle.session,
     }))
 }
 
@@ -882,7 +940,7 @@ async fn deploy_flow(
                             obj.insert("edition".into(), json!("ee"));
                             obj.insert("controller".into(), applied);
                         }
-                        match record_deployment(&*state.storage, &principal.id(), &ns, &name, None).await {
+                        match record_flow_deployment(&*state.storage, &principal.id(), &ns, &name).await {
                             Ok(rec) => { if let Some(obj) = p.as_object_mut() { obj.insert("deployment".into(), rec); } }
                             Err(e) => tracing::warn!(error = %e, "deployment not recorded"),
                         }
@@ -900,7 +958,7 @@ async fn deploy_flow(
             }
 
             // CE (or EE without a controller): logical placement only.
-            match record_deployment(&*state.storage, &principal.id(), &ns, &name, None).await {
+            match record_flow_deployment(&*state.storage, &principal.id(), &ns, &name).await {
                 Ok(rec) => { if let Some(obj) = p.as_object_mut() { obj.insert("deployment".into(), rec); } }
                 Err(e) => tracing::warn!(error = %e, "deployment not recorded"),
             }
@@ -988,9 +1046,11 @@ async fn push_to_controller(
     push_spec_to_controller(url, ns, name, &spec_val).await
 }
 
-/// Deploy a specific **canvas resource** by name (an agent's bound canvas). The
-/// Canvas CR is named after the resource, so each agent gets its own CR/Sandbox
-/// even when several agents share a target flow. Presets (no flowRef) are refused.
+/// `POST /canvas/canvases/:ns/:name/deploy` — deploy a stored canvas: a flow's,
+/// or an agent's (`agentRef`). The deployment is named after what it deploys and
+/// placed from THIS canvas, so several agents on one turn flow each keep their
+/// own placement, scaling and record. CE records a logical placement; EE also
+/// hands the canvas to the controller under the canvas's own CR name.
 async fn deploy_canvas_resource(
     State(state): State<Arc<CanvasState>>,
     principal: Option<axum::Extension<flowr_policy::Principal>>,
@@ -1003,49 +1063,392 @@ async fn deploy_canvas_resource(
         )
             .into_response();
     };
-    if let Err(denied) = gate_placement(&*state.storage, &principal, &ns, &name).await {
+    if let Err(e) = crate::access::rest_write(&principal, &ns).await {
+        return e.into_response();
+    }
+    let spec = match load_canvas(&*state.storage, &ns, &name).await {
+        Ok(s) => s,
+        Err(e) => return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "deployed": false, "error": e }))).into_response(),
+    };
+    if let Err(denied) = gate_spec(&*state.storage, &principal, &spec).await {
         return denied;
     }
-    let controller_url = std::env::var("A3T_CONTROLLER_URL").ok().filter(|u| !u.is_empty());
-    let Some(url) = controller_url else {
-        return (axum::http::StatusCode::NOT_IMPLEMENTED, Json(json!({ "deployed": false, "error": "controller not configured (EE only)" }))).into_response();
-    };
-    let res = match state.storage.resources().get(&ns, &name).await {
-        Ok(r) => r,
-        Err(e) => return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": format!("canvas '{ns}/{name}' not found: {e}") }))).into_response(),
-    };
-    if res.type_ref != "canvas" {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": format!("resource '{ns}/{name}' is type '{}', not 'canvas'", res.type_ref) }))).into_response();
+    match op_deploy_canvas(&*state.storage, principal.id(), &ns, &name, &spec).await {
+        Ok(v) => Json(v).into_response(),
+        Err((code, v)) => (code, Json(v)).into_response(),
     }
-    let spec: CanvasSpec = match serde_json::from_value(res.config.clone()) {
-        Ok(s) => s,
-        Err(e) => return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": format!("invalid canvas '{ns}/{name}': {e}") }))).into_response(),
-    };
+}
+
+/// Deploy stored canvas `cns/cname` (`spec`). The caller has authorized it
+/// ([`gate_spec`]). A preset, an invalid canvas, a missing flow or a placement no
+/// runtime takes is refused before anything is pushed or recorded.
+pub(crate) async fn op_deploy_canvas(
+    storage: &dyn StorageBackend,
+    by: &str,
+    cns: &str,
+    cname: &str,
+    spec: &CanvasSpec,
+) -> Result<serde_json::Value, (axum::http::StatusCode, serde_json::Value)> {
+    use axum::http::StatusCode;
+    let refuse = |code: StatusCode, e: String| (code, json!({ "deployed": false, "error": e }));
     if spec.is_preset() {
-        return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "deployed": false, "error": "canvas is a preset (no flowRef) — clone + bind it to an agent before deploying" }))).into_response();
+        return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY,
+            format!("'{cns}/{cname}' is a preset: copy it for a flow or an agent, then deploy the copy")));
     }
-    let errs = spec.validate();
-    if !errs.is_empty() {
-        return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "deployed": false, "error": "invalid canvas", "problems": errs }))).into_response();
-    }
-    match push_spec_to_controller(&url, &ns, &name, &res.config).await {
-        Ok(applied) => {
-            tracing::info!(canvas = %format!("{ns}/{name}"), flow = %spec.flow_ref, "canvas resource deployed to controller (EE)");
-            if let Some((fns, fname)) = spec.flow_ref.split_once('/') {
-                match record_deployment(&*state.storage, &principal.id(), fns, fname, None).await {
-                    // The CR is this canvas's own (`ns/cr_name(name)`), not the
-                    // flow's: say so on the record, for undeploy (CA-36).
-                    Ok(d) => if let Some(id) = d.get("id").and_then(|v| v.as_str()) {
-                        if let Err(e) = crate::ops::set_controller_cr(&*state.storage, id, &{ let (k, c) = controller_target(&ns, &name); format!("{k}/{c}") }).await {
-                            tracing::warn!(error = %e, "deployment's canvas not recorded");
-                        }
-                    },
-                    Err(e) => tracing::warn!(error = %e, "deployment not recorded"),
-                }
-            }
-            Json(json!({ "deployed": true, "edition": "ee", "canvas": format!("{ns}/{name}"), "flowRef": spec.flow_ref, "agentRef": spec.agent_ref, "controller": applied })).into_response()
+    let mut p = placement_of(storage, spec, None).await.map_err(|e| refuse(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    if let Some((fns, fname)) = spec.flow_ref.split_once('/') {
+        if storage.workflows().get(fns, fname).await.is_err() {
+            return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY, format!("its flow {} does not exist", spec.flow_ref)));
         }
-        Err(e) => (axum::http::StatusCode::BAD_GATEWAY, Json(json!({ "deployed": false, "error": format!("controller push failed: {e}") }))).into_response(),
+    }
+    if !p.get("matched").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, json!({
+            "deployed": false, "error": "no runtime matches the canvas placement selector", "placement": p,
+        })));
+    }
+    let canvas = format!("{cns}/{cname}");
+    let controller = match std::env::var("A3T_CONTROLLER_URL").ok().filter(|u| !u.is_empty()) {
+        Some(url) => {
+            let body = serde_json::to_value(spec).unwrap_or(json!({}));
+            Some(push_spec_to_controller(&url, cns, cname, &body).await
+                .map_err(|e| refuse(StatusCode::BAD_GATEWAY, format!("controller push failed: {e}")))?)
+        }
+        None => None,
+    };
+    let rec = record_deployment(storage, by, &canvas, spec, None).await.map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    if controller.is_some() {
+        // The CR is this canvas's own, not the flow's: say so on the record, for undeploy (CA-36).
+        let (k, c) = controller_target(cns, cname);
+        crate::ops::set_controller_cr(storage, &id, &format!("{k}/{c}")).await.map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    let deployment = crate::ops::deployment_by_id(storage, &id).await.map(|d| serde_json::to_value(d).unwrap_or_default()).unwrap_or(rec);
+    if let Some(obj) = p.as_object_mut() {
+        obj.insert("deployed".into(), json!(true));
+        obj.insert("edition".into(), json!(if controller.is_some() { "ee" } else { "ce" }));
+        obj.insert("canvas".into(), json!(canvas));
+        obj.insert("deployment".into(), deployment);
+        if let Some(c) = controller {
+            obj.insert("controller".into(), c);
+        } else {
+            obj.insert("note".into(), json!("CE logical placement — mapped to its runtime; the EE controller runs the instances"));
+        }
+    }
+    tracing::info!(canvas = %canvas, flow = %spec.flow_ref, agent = %spec.agent_ref, "canvas deployed");
+    Ok(p)
+}
+
+// ── Agents as deploy targets ──
+//
+// An agent is deployed through a canvas of its own: `agentRef = <project>/<id>`,
+// `flowRef` = the turn flow it runs on (its `variables.target`, default
+// `a3t/tmpl_a3t_agent`). The canvas is the only record of the binding; it lives
+// in the agent's project and is found by its `agentRef`, never by name.
+
+/// The agent's turn flow when its record names none.
+pub const AGENT_TURN_FLOW: &str = "a3t/tmpl_a3t_agent";
+
+/// What deploying an agent needs from its record.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DeployAgent {
+    pub id: String,
+    pub name: String,
+    pub project: String,
+    pub org_id: String,
+    /// The flow every turn of it runs (`ns/name`).
+    pub turn_flow: String,
+}
+
+impl DeployAgent {
+    /// From an `agent_configs` row.
+    pub(crate) fn from_row(row: &serde_json::Value) -> Option<Self> {
+        let s = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let id = s("id");
+        if id.is_empty() {
+            return None;
+        }
+        let vars: serde_json::Value = serde_json::from_str(&s("variables")).unwrap_or_default();
+        let target = vars.get("target").and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty());
+        let turn_flow = match target {
+            Some(t) if t.contains('/') => t.to_string(),
+            Some(t) => format!("a3t/{t}"),
+            None => AGENT_TURN_FLOW.to_string(),
+        };
+        let project = Some(s("namespace")).filter(|p| !p.is_empty()).unwrap_or_else(|| "default".into());
+        Some(Self { name: Some(s("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone()), id, project, org_id: s("org_id"), turn_flow })
+    }
+
+    pub(crate) fn agent_ref(&self) -> String {
+        format!("{}/{}", self.project, self.id)
+    }
+
+    /// The name a new canvas for it gets: `cnv_<project>_<agent>`.
+    pub(crate) fn canvas_name(&self) -> String {
+        let clean: String = self.id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+        format!("cnv_{}_{}", self.project, clean)
+    }
+
+    /// `base` made this agent's canvas: its turn flow, its ref, never shared.
+    pub(crate) fn bind(&self, base: &CanvasSpec) -> Result<CanvasSpec, String> {
+        let mut spec = base.clone();
+        spec.flow_ref = self.turn_flow.clone();
+        spec.agent_ref = self.agent_ref();
+        spec.shared = false;
+        if spec.description.trim().is_empty() {
+            spec.description = format!("Deployment of agent {}", self.name);
+        }
+        let errs = spec.validate();
+        if errs.is_empty() { Ok(spec) } else { Err(format!("invalid canvas: {}", errs.join("; "))) }
+    }
+}
+
+async fn agent_for_deploy(storage: &dyn StorageBackend, id: &str) -> Result<DeployAgent, (axum::http::StatusCode, String)> {
+    use crate::handlers::call_lancedb::{query_platform_table, sql_quote};
+    let rows = query_platform_table(storage, "agent_configs", Some(format!("id = {}", sql_quote(id))), 1)
+        .await
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    rows.first().and_then(DeployAgent::from_row).ok_or_else(|| (axum::http::StatusCode::NOT_FOUND, format!("no agent {id:?}")))
+}
+
+/// The canvas that deploys agent `id`, wherever it is stored.
+pub(crate) async fn agent_canvas(storage: &dyn StorageBackend, id: &str) -> Option<(String, String, CanvasSpec)> {
+    stored_canvases(storage).await.into_iter().find(|(_, _, s)| s.agent_id() == Some(id))
+}
+
+/// Everything the console shows about deploying agent `a`: its canvas, where
+/// that lands, its live deployment, and the ONE memory space every instance of
+/// it reads and writes (scaling adds instances, never memories).
+async fn agent_deploy_view(storage: &dyn StorageBackend, a: &DeployAgent) -> serde_json::Value {
+    let canvas = agent_canvas(storage, &a.id).await;
+    let placement = match &canvas {
+        Some((_, _, spec)) => placement_of(storage, spec, None).await.unwrap_or_else(|e| json!({ "error": e })),
+        None => serde_json::Value::Null,
+    };
+    crate::ops::load(storage).await;
+    let deployment = crate::ops::deployment_of_agent(&a.id);
+    let memory = match crate::agent_space::space_of(storage, &a.id).await {
+        Some(sp) => json!({ "resource": sp.resource, "namespace": sp.namespace, "own": true }),
+        None => json!({
+            "resource": crate::agent_space::org_adb(&a.org_id), "namespace": null, "own": false,
+            "defaultNamespace": crate::agent_space::default_namespace(&a.project, &a.id),
+        }),
+    };
+    json!({
+        "agent": { "id": a.id, "name": a.name, "project": a.project, "agentRef": a.agent_ref(), "flowRef": a.turn_flow },
+        "canvas": canvas.map(|(ns, name, spec)| json!({ "namespace": ns, "name": name, "summary": preset_summary(&ns, &name, &spec), "spec": spec })),
+        "placement": placement,
+        "deployment": deployment,
+        "memory": memory,
+        "presets": op_list_presets(storage).await.get("presets").cloned().unwrap_or(json!([])),
+    })
+}
+
+fn principal_of(p: Option<axum::Extension<flowr_policy::Principal>>) -> Option<flowr_policy::Principal> {
+    p.map(|axum::Extension(p)| p)
+}
+
+fn http_err(code: axum::http::StatusCode, e: impl Into<String>) -> axum::response::Response {
+    (code, Json(json!({ "error": e.into() }))).into_response()
+}
+
+/// `GET /canvas/agents/:id` — the agent's deployment, as [`agent_deploy_view`].
+async fn get_agent_deploy(
+    State(state): State<Arc<CanvasState>>,
+    principal: Option<axum::Extension<flowr_policy::Principal>>,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    let Some(principal) = principal_of(principal) else { return http_err(axum::http::StatusCode::UNAUTHORIZED, "authentication required") };
+    let a = match agent_for_deploy(&*state.storage, &id).await { Ok(a) => a, Err((c, e)) => return http_err(c, e) };
+    if !crate::access::can_read_item(&principal, flowr_policy::namespace::ItemKind::Agent, &a.project, &a.name, "").await {
+        return http_err(axum::http::StatusCode::NOT_FOUND, format!("no agent {id:?}"));
+    }
+    Json(agent_deploy_view(&*state.storage, &a).await).into_response()
+}
+
+/// Make or change agent `a`'s canvas. Body: `{ from?: "ns/name", spec?: {…} }` —
+/// `spec` replaces the whole canvas (the designer's form), `from` copies a
+/// preset's shape; neither keeps the canvas it has, or a default one (shared
+/// pool, one instance). Whatever the body says, it deploys this agent on its turn
+/// flow.
+pub(crate) async fn op_put_agent_canvas(
+    storage: &dyn StorageBackend,
+    a: &DeployAgent,
+    body: &serde_json::Value,
+) -> Result<(String, String, CanvasSpec), String> {
+    let existing = agent_canvas(storage, &a.id).await;
+    let base: CanvasSpec = if let Some(full) = body.get("spec").filter(|v| v.is_object()) {
+        serde_json::from_value(full.clone()).map_err(|e| format!("not a valid canvas spec: {e}"))?
+    } else if let Some(from) = body.get("from").and_then(|v| v.as_str()).filter(|f| !f.is_empty()) {
+        let (pns, pname) = from.split_once('/').ok_or_else(|| format!("from must be 'namespace/name', got '{from}'"))?;
+        let mut shape = load_canvas(storage, pns, pname).await?;
+        // A copy takes the preset's shape, not its words or binding.
+        shape.description = String::new();
+        shape
+    } else if let Some((_, _, spec)) = &existing {
+        spec.clone()
+    } else {
+        CanvasSpec::default()
+    };
+    let spec = a.bind(&base)?;
+    let cfg = serde_json::to_value(&spec).unwrap_or(json!({}));
+    let (ns, name) = match existing {
+        Some((ns, name, _)) => {
+            storage.resources().update(&ns, &name, cfg).await.map_err(|e| format!("failed to update canvas: {e}"))?;
+            (ns, name)
+        }
+        None => {
+            let (ns, name) = (a.project.clone(), a.canvas_name());
+            let resource = flowr_types::Resource::new(name.clone(), "canvas", cfg)
+                .with_namespace(ns.clone())
+                .with_description(spec.description.clone());
+            storage.resources().create(resource).await.map_err(|e| format!("failed to store canvas: {e}"))?;
+            (ns, name)
+        }
+    };
+    Ok((ns, name, spec))
+}
+
+/// `PUT /canvas/agents/:id` — make or change the agent's canvas ([`op_put_agent_canvas`]).
+/// Configuration only: a deployed agent picks it up on its next deploy.
+async fn put_agent_canvas(
+    State(state): State<Arc<CanvasState>>,
+    principal: Option<axum::Extension<flowr_policy::Principal>>,
+    Path(id): Path<String>,
+    body: Option<Json<serde_json::Value>>,
+) -> axum::response::Response {
+    let Some(principal) = principal_of(principal) else { return http_err(axum::http::StatusCode::UNAUTHORIZED, "authentication required") };
+    let a = match agent_for_deploy(&*state.storage, &id).await { Ok(a) => a, Err((c, e)) => return http_err(c, e) };
+    if let Err(e) = crate::access::rest_write(&principal, &a.project).await {
+        return e.into_response();
+    }
+    let body = body.map(|Json(b)| b).unwrap_or(json!({}));
+    if let Err(e) = op_put_agent_canvas(&*state.storage, &a, &body).await {
+        return http_err(axum::http::StatusCode::UNPROCESSABLE_ENTITY, e);
+    }
+    Json(agent_deploy_view(&*state.storage, &a).await).into_response()
+}
+
+/// `POST /canvas/agents/:id/deploy` — deploy the agent: its canvas (made first,
+/// from the body as `PUT` takes it, when it has none — so an agent with no
+/// canvas deploys on the default shape), gated and placed like any canvas.
+async fn deploy_agent(
+    State(state): State<Arc<CanvasState>>,
+    principal: Option<axum::Extension<flowr_policy::Principal>>,
+    Path(id): Path<String>,
+    body: Option<Json<serde_json::Value>>,
+) -> axum::response::Response {
+    let Some(principal) = principal_of(principal) else { return http_err(axum::http::StatusCode::UNAUTHORIZED, "authentication required") };
+    let storage = &*state.storage;
+    let a = match agent_for_deploy(storage, &id).await { Ok(a) => a, Err((c, e)) => return http_err(c, e) };
+    if let Err(e) = crate::access::rest_write(&principal, &a.project).await {
+        return e.into_response();
+    }
+    let body = body.map(|Json(b)| b).unwrap_or(json!({}));
+    let changes = body.get("spec").is_some() || body.get("from").is_some();
+    let (ns, name, spec) = match agent_canvas(storage, &id).await {
+        Some(found) if !changes => found,
+        _ => match op_put_agent_canvas(storage, &a, &body).await {
+            Ok(c) => c,
+            Err(e) => return http_err(axum::http::StatusCode::UNPROCESSABLE_ENTITY, e),
+        },
+    };
+    if let Err(denied) = gate_spec(storage, &principal, &spec).await {
+        return denied;
+    }
+    match op_deploy_canvas(storage, principal.id(), &ns, &name, &spec).await {
+        Ok(mut v) => {
+            v["agent"] = agent_deploy_view(storage, &a).await;
+            Json(v).into_response()
+        }
+        Err((code, v)) => (code, Json(v)).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod agent_deploy_tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_row_names_its_turn_flow_and_project() {
+        let row = json!({ "id": "agt-7", "name": "Refunds", "namespace": "acme-web", "org_id": "acme",
+            "variables": "{\"target\":\"acme-web/flow_acme_turn\"}" });
+        let a = DeployAgent::from_row(&row).unwrap();
+        assert_eq!((a.turn_flow.as_str(), a.project.as_str(), a.agent_ref()), ("acme-web/flow_acme_turn", "acme-web", "acme-web/agt-7".to_string()));
+        assert_eq!(a.canvas_name(), "cnv_acme-web_agt_7");
+        let plain = DeployAgent::from_row(&json!({ "id": "agt-8", "variables": "{}" })).unwrap();
+        assert_eq!((plain.turn_flow.as_str(), plain.project.as_str(), plain.name.as_str()), (AGENT_TURN_FLOW, "default", "agt-8"));
+        let bare = DeployAgent::from_row(&json!({ "id": "agt-9", "variables": "{\"target\":\"tmpl_x\"}" })).unwrap();
+        assert_eq!(bare.turn_flow, "a3t/tmpl_x");
+        assert!(DeployAgent::from_row(&json!({ "name": "no id" })).is_none());
+    }
+
+    #[test]
+    fn binding_makes_it_this_agents_own_canvas_whatever_the_shape_said() {
+        let a = DeployAgent::from_row(&json!({ "id": "agt-7", "name": "Refunds", "namespace": "acme-web" })).unwrap();
+        let mut preset = CanvasSpec { shared: true, flow_ref: "other/flow".into(), agent_ref: "other/agt-1".into(), ..Default::default() };
+        preset.lifecycle.scaling.min = 2;
+        preset.lifecycle.scaling.max = 5;
+        let spec = a.bind(&preset).unwrap();
+        assert_eq!((spec.flow_ref.as_str(), spec.agent_ref.as_str(), spec.shared), (AGENT_TURN_FLOW, "acme-web/agt-7", false));
+        assert_eq!((spec.lifecycle.scaling.min, spec.lifecycle.scaling.max), (2, 5), "the shape is kept");
+        assert_eq!(spec.description, "Deployment of agent Refunds");
+        assert_eq!(spec.project(), Some("acme-web"), "placed by the agent's project, not its turn flow's");
+        preset.lifecycle.scaling.max = 1;
+        assert!(a.bind(&preset).is_err(), "max below min is refused");
+    }
+
+    const TURN: &str = "document:\n  dsl: 1.0.3\n  namespace: a3t\n  name: tmpl_a3t_agent\n  version: 1.0.0\ndo:\n- hi:\n    set:\n      ok: true\n";
+
+    /// Two agents on one turn flow are two deployments, each placed and scaled by
+    /// its own canvas — and neither is the flow's canvas.
+    #[tokio::test]
+    async fn agents_on_one_turn_flow_deploy_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::init_storage_with(dir.path().to_str().unwrap(), false).await.unwrap();
+        let s = &*storage;
+        s.workflows().register(flowr_types::WorkflowRecord::from_yaml(TURN).unwrap()).await.unwrap();
+        op_create_runtime(s, "a3t", "rt-a", &serde_json::Map::new(), None).await.unwrap();
+        let mut big = serde_json::Map::new();
+        big.insert("tier".into(), json!("big"));
+        op_create_runtime(s, "a3t", "rt-big", &big, None).await.unwrap();
+        // A preset: 2–6 instances on the big runtime, isolated.
+        let mut preset = CanvasSpec { shared: true, description: "big".into(), ..Default::default() };
+        preset.placement.mode = flowr_types::canvas::PlacementMode::Isolated;
+        preset.placement.runtime_selector.insert("tier".into(), "big".into());
+        preset.lifecycle.scaling.min = 2;
+        preset.lifecycle.scaling.max = 6;
+        s.resources().create(flowr_types::Resource::new("cnv_a3t_big".to_string(), "canvas", serde_json::to_value(&preset).unwrap())
+            .with_namespace("a3t".to_string())).await.unwrap();
+
+        let a1 = DeployAgent::from_row(&json!({ "id": "agt-one", "name": "One", "namespace": "a3t" })).unwrap();
+        let a2 = DeployAgent::from_row(&json!({ "id": "agt-two", "name": "Two", "namespace": "a3t" })).unwrap();
+        let (n1, c1, s1) = op_put_agent_canvas(s, &a1, &json!({})).await.unwrap();
+        let (n2, c2, s2) = op_put_agent_canvas(s, &a2, &json!({ "from": "a3t/cnv_a3t_big" })).await.unwrap();
+        assert_eq!((c1.as_str(), c2.as_str()), ("cnv_a3t_agt_one", "cnv_a3t_agt_two"));
+        assert_eq!((s2.lifecycle.scaling.min, s2.lifecycle.scaling.max, s2.shared), (2, 6, false), "the preset's shape, as its own copy");
+        assert!(flow_canvas(s, AGENT_TURN_FLOW).await.is_none(), "an agent's canvas is never the turn flow's");
+        // Asking again changes the same canvas, it does not add one.
+        let (_, again, _) = op_put_agent_canvas(s, &a1, &json!({})).await.unwrap();
+        assert_eq!(again, c1);
+
+        let d1 = op_deploy_canvas(s, "ada", &n1, &c1, &s1).await.unwrap();
+        let d2 = op_deploy_canvas(s, "ada", &n2, &c2, &s2).await.unwrap();
+        assert_eq!(d1["placedRuntime"], json!("rt-a"));
+        assert_eq!(d2["placedRuntime"], json!("rt-big"));
+        let (r1, r2) = (&d1["deployment"], &d2["deployment"]);
+        assert_eq!((r1["kind"].as_str(), r1["target"].as_str(), r1["canvas"].as_str()), (Some("agent"), Some("agt-one"), Some("a3t/cnv_a3t_agt_one")));
+        assert_eq!((r2["target"].as_str(), r2["runtime"].as_str(), r2["mode"].as_str()), (Some("agt-two"), Some("rt-big"), Some("isolated")));
+
+        // A restart re-places each from ITS canvas (not the first canvas on the flow).
+        let again = crate::ops::restart(s, "agent.agt-two", "ada").await.unwrap();
+        assert_eq!(again["deployment"]["runtime"], json!("rt-big"));
+        assert_eq!(again["deployment"]["canvas"], json!("a3t/cnv_a3t_agt_two"));
+
+        // A preset is not deployed; a canvas whose flow is gone is refused.
+        assert!(op_deploy_canvas(s, "ada", "a3t", "cnv_a3t_big", &preset).await.is_err());
+        let mut gone = s1.clone();
+        gone.flow_ref = "a3t/nope".into();
+        assert!(op_deploy_canvas(s, "ada", &n1, &c1, &gone).await.is_err());
     }
 }
 
