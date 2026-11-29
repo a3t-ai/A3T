@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_control
-  version: '1.5.4'
+  version: '1.5.5'
   title: Agent control
   metadata:
     description: >
@@ -498,8 +498,11 @@ do:
   # ═══ compare / merge ═══════════════════════════════════════════════════════
   # { action: compare | merge, id (the fork) }. A fork can merge back when only its
   # procedural memory differs: same template, version, instructions, model, tools.
-  # merge then copies its procedures into the source's memory through ADB, which
-  # sequences each write; episodes and facts stay with the fork.
+  # What names the agent rather than what it does (its endpoint, canvas, where it
+  # came from, description, environment) is not a difference. merge then copies its
+  # procedures into the source's memory through ADB, which sequences each write;
+  # episodes and facts stay with the fork. Each memory is the agent's registered
+  # space (agent_memory), else its id, where the core keeps it (as tmpl_a3t_agent).
   - compare:
       call: lancedb
       with:
@@ -518,6 +521,14 @@ do:
           status: 409
           title: Nothing to merge into
           detail: '${ ($context._in.id // "") + " was not made from another agent, so it has nothing to merge back into." }'
+  - compare_is_fork:
+      if: '${ $context._relrow.relation != "fork" }'
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 409
+          title: Not a fork
+          detail: '${ ($context._in.id // "") + " is a" + (if $context._relrow.relation == "inherit" then "n " else " " end) + $context._relrow.relation + " of " + $context._relrow.parent_id + ": only a fork merges back or evolves." }'
   - compare_rows:
       call: lancedb
       with:
@@ -533,16 +544,40 @@ do:
               _mine: ($r | map(select(.id == $context._in.id)) | .[0] // null),
               _theirs: ($r | map(select(.id == $context._relrow.parent_id)) | .[0] // null)
             } }
+  - compare_spaces:
+      try:
+        do:
+          - compare_space_rows:
+              call: lancedb
+              with:
+                operation: query
+                table: agent_memory
+                filter: '${ "agent_id = ''" + $context._in.id + "'' OR agent_id = ''" + $context._relrow.parent_id + "''" }'
+                limit: 2
+                _resource: a3t/db_a3t_platform
+              export:
+                as: '${ $context + {_spaces: ((if type == "array" then . else (.rows // .data // []) end) | map({key: .agent_id, value: .namespace}) | from_entries)} }'
+      catch:
+        do:
+          - compare_no_spaces:
+              set:
+                _spaces: {}
+              export:
+                as: '${ $context + . }'
   - compare_diff:
       set:
         _changed: >-
           ${ def vars: ((.variables // "{}") | try fromjson catch {});
-          ($context._mine // {}) as $a | ($context._theirs // {}) as $b
+          def rb: ((.resource_bindings // "{}") | try fromjson catch {});
+          ["memory_namespace", "ep_path", "canvasRef", "clonedFrom", "forkedFrom", "inheritedFrom", "fromName", "description", "environment"] as $naming
+          | ($context._mine // {}) as $a | ($context._theirs // {}) as $b
           | ($a | vars) as $va | ($b | vars) as $vb
+          | ($a | rb) as $ra | ($b | rb) as $rb
           | (["template_id", "template_version", "mode"] | map(select(($a[.] // "") != ($b[.] // ""))))
-            + ((($va | keys) + ($vb | keys)) | unique | map(select(. != "memory_namespace")) | map(select(($va[.] // null) != ($vb[.] // null))) | map("values." + .)) }
-        _src_ns: '${ (($context._theirs // {}).namespace // "default") + "--" + $context._relrow.parent_id }'
-        _fork_ns: '${ (($context._mine // {}).namespace // "default") + "--" + $context._in.id }'
+            + ((($va | keys) + ($vb | keys)) | unique | map(select(. as $k | ($naming | map(select(. == $k)) | length) == 0)) | map(select(($va[.] // null) != ($vb[.] // null))) | map("values." + .))
+            + ((($ra | keys) + ($rb | keys)) | unique | map(select(($ra[.] // null) != ($rb[.] // null))) | map("bindings." + .)) }
+        _src_ns: '${ $context._spaces[$context._relrow.parent_id] // $context._relrow.parent_id }'
+        _fork_ns: '${ $context._spaces[$context._in.id] // $context._in.id }'
       export:
         as: '${ $context + . }'
   - compare_done:
@@ -553,6 +588,7 @@ do:
         source: '${ $context._relrow.parent_id }'
         mergeable: '${ ($context._changed | length) == 0 }'
         changed: '${ $context._changed }'
+        memory: '${ {from: $context._fork_ns, into: $context._src_ns} }'
         carries: procedural
         next: '${ if ($context._changed | length) == 0 then "merge" else "evolve" end }'
       then: end
@@ -564,6 +600,24 @@ do:
           status: 409
           title: Can't merge
           detail: '${ "Only a fork whose procedures alone changed can merge back. Changed: " + ($context._changed | join(", ")) + ". Evolve it into its own agent instead." }'
+  # Merging changes the source's memory: the caller needs write access to it.
+  - merge_access:
+      call: lancedb
+      with:
+        operation: query
+        table: agent_configs
+        filter: '${ "id = ''" + $context._relrow.parent_id + "''" }'
+        limit: 1
+        _resource: a3t/db_a3t_platform
+      metadata:
+        a3t:
+          policy:
+            op: write
+            resource:
+              type: Agent
+              id: '${ $context._relrow.parent_id }'
+      export:
+        as: '${ $context }'
   - merge_read:
       call: adb
       with:
@@ -642,7 +696,26 @@ do:
 
   # ═══ evolve ════════════════════════════════════════════════════════════════
   # { action: evolve, id }. The fork keeps its parent as ancestor, as relation "evolved".
+  # Only a fork evolves (an agent already evolved, inherited or cloned is refused).
   - evolve:
+      call: lancedb
+      with:
+        operation: query
+        table: agent_relations
+        filter: '${ "agent_id = ''" + ($context._in.id // "") + "''" }'
+        limit: 1
+        _resource: a3t/db_a3t_platform
+      export:
+        as: '${ $context + {_relrow: ((if type == "array" then . else (.rows // .data // []) end) | .[0] // null)} }'
+  - evolve_is_fork:
+      if: '${ $context._relrow == null or $context._relrow.parent_kind != "agent" or $context._relrow.relation != "fork" }'
+      raise:
+        error:
+          type: https://a3t.io/errors/input
+          status: 409
+          title: Not a fork
+          detail: '${ ($context._in.id // "") + (if $context._relrow == null or $context._relrow.parent_kind != "agent" then " was not made from another agent" elif $context._relrow.relation == "evolved" then " has already evolved" else " is not a fork (" + $context._relrow.relation + ")" end) + ": only a fork evolves." }'
+  - evolve_update:
       call: lancedb
       with:
         operation: update
@@ -659,10 +732,23 @@ do:
             resource:
               type: Agent
               id: '${ $context._in.id }'
+  - evolve_event:
+      call: lancedb
+      with:
+        operation: insert
+        table: agent_events
+        records:
+          - id: '${ $context._in.id + "-evt-evolved-" + ((now * 1000 | floor) | tostring) }'
+            agent_config_id: '${ $context._in.id }'
+            event_type: evolved
+            payload: '${ {by: $context._who, from: $context._relrow.parent_id} | tojson }'
+            created_at: '${ $context._now }'
+        _resource: a3t/db_a3t_platform
   - evolve_done:
       set:
         ok: true
         id: '${ $context._in.id }'
+        from: '${ $context._relrow.parent_id }'
         relation: evolved
       then: end
 
