@@ -2,13 +2,13 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_agent
-  version: '4.8.2'
+  version: '4.8.3'
   title: Chat agent
   metadata:
     description: >
       A3T chat: every message from the console's AI Chat and from an agent's Chat
       tab (POST /chat) runs here. It is an A3T agent on the core agent: it extends
-      system/tmpl_system_agent_engine@2.2.2 and runs it with the agent's own values, read from
+      system/tmpl_system_agent_engine@2.2.3 and runs it with the agent's own values, read from
       the agent's record (agent_configs; the session id is <agent-id>:<session>).
       A session with no agent is the A3T assistant, as the caller. The assistant
       (agent_a3t_assistant, or no agent) is the console's UI agent: its prompt also
@@ -27,7 +27,7 @@ document:
 
 metadata:
   a3t:
-    extends: system/tmpl_system_agent_engine@2.2.2
+    extends: system/tmpl_system_agent_engine@2.2.3
 
 do:
   - who:
@@ -66,7 +66,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: a3t/tmpl_a3t_agent
-                      version: 4.8.2
+                      version: 4.8.3
                       run_id: '${ (($workflow // {}).id // "") | tostring }'
                       principal: '${ (($context._principal // {}).user // "") | tostring }'
                       step: load_agent

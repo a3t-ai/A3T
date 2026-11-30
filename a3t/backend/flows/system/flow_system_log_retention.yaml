@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_log_retention
-  version: 1.0.3
+  version: 1.0.4
   title: Log retention
   metadata:
     description: 'Scheduled purge of on-disk run history (executions) + audit_log per Settings > Infrastructure > Logs & Retention. Deny-safe: unset/Forever purges nothing.'

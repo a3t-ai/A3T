@@ -127,7 +127,7 @@ An A3T agent is a short flow. It extends the core and runs it with its own confi
 document: { dsl: '1.0.3', namespace: my-project, name: release-checker, version: '1.0.0' }
 metadata:
   a3t:
-    extends: system/tmpl_system_agent_engine@2.2.2     # the core's base: error handler, locks
+    extends: system/tmpl_system_agent_engine@2.2.3     # the core's base: error handler, locks
 do:
   - agent:
       run:

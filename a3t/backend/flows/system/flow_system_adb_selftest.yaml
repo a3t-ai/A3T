@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_adb_selftest
-  version: 1.0.2
+  version: 1.0.4
   title: ADB self-test
   metadata:
     description: >

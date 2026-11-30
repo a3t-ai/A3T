@@ -23,7 +23,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_knowledge
-  version: 1.2.3
+  version: 1.2.4
   title: Knowledge
 # Request/response for the dash: a run that is interrupted is retried by the
 # caller, so it keeps no step journal (spec §5.15).

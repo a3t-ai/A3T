@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: system
   name: flow_system_error_handler
-  version: 1.0.1
+  version: 1.0.2
   title: Error handler
   metadata:
     description: >
