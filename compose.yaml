@@ -1,0 +1,29 @@
+# A3T on your machine: the console and the API at http://localhost:3002, agent
+# memory in ADB (its own console at http://localhost:3000/ui).
+#
+#   OPENROUTER_API_KEY=sk-or-... A3T_ADMIN_PASSWORD=choose-one docker compose up -d
+#
+# Without A3T_ADMIN_PASSWORD a password is made and written once to the log:
+#   docker compose logs a3t | grep "Sign in"
+# Use ANTHROPIC_API_KEY instead of OPENROUTER_API_KEY for the Anthropic API.
+services:
+  a3t:
+    image: ghcr.io/a3t-ai/a3t:0.5.0
+    ports: ["3002:3002"]
+    environment:
+      A3T_ADB_URL: http://adb:3000
+      A3T_ADMIN_EMAIL: ${A3T_ADMIN_EMAIL:-admin@localhost}
+      A3T_ADMIN_PASSWORD: ${A3T_ADMIN_PASSWORD:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes: ["a3t-data:/data"]
+    depends_on: [adb]
+    restart: unless-stopped
+  adb:
+    image: ghcr.io/a3t-ai/adb:0.1.1
+    ports: ["3000:3000"]
+    volumes: ["adb-data:/data"]
+    restart: unless-stopped
+volumes:
+  a3t-data: {}
+  adb-data: {}
