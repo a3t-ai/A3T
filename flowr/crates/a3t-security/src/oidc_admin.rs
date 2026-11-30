@@ -385,7 +385,7 @@ pub async fn password_step(
     let Some(action) = form_action(&html, "kc-form-login") else { return PasswordStep::Unknown };
     let Ok(resp) = client
         .post(action)
-        .header(reqwest::header::COOKIE, cookies)
+        .header(reqwest::header::COOKIE, cookies.clone())
         .form(&[("username", username), ("password", password), ("credentialId", "")])
         .send()
         .await
@@ -393,13 +393,19 @@ pub async fn password_step(
         return PasswordStep::Unknown;
     };
     if resp.status().is_redirection() {
+        let Some(to) = resp.headers().get(reqwest::header::LOCATION).and_then(|l| l.to_str().ok()).map(str::to_string) else {
+            return PasswordStep::Unknown;
+        };
         // Straight back to the client: the password was enough.
-        let to_client = resp
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|l| l.to_str().ok())
-            .is_some_and(|l| l.starts_with(redirect_uri));
-        return if to_client { PasswordStep::Accepted } else { PasswordStep::Unknown };
+        if to.starts_with(redirect_uri) {
+            return PasswordStep::Accepted;
+        }
+        // A pending action (set up an authenticator, a new password) is a page
+        // of its own the realm redirects to: read that page.
+        let cookies = [cookies, cookie_header(&resp)].into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join("; ");
+        let Ok(next) = client.get(&to).header(reqwest::header::COOKIE, cookies).send().await else { return PasswordStep::Unknown };
+        let Ok(html) = next.text().await else { return PasswordStep::Unknown };
+        return step_of(&html);
     }
     let Ok(html) = resp.text().await else { return PasswordStep::Unknown };
     step_of(&html)
