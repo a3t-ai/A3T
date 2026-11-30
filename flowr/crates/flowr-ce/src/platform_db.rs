@@ -72,7 +72,7 @@ pub fn key_filter(key: &[&str], row: &Value) -> String {
 }
 
 /// The resource that names A3T's platform database, and its default path.
-use crate::handlers::call_lancedb::{DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+use crate::handlers::call_lancedb::{default_platform_db_path, platform_db_resource};
 
 /// Where a long-lived component (EE login) finds the platform database: looked up in
 /// the registry on every use, so a [`switch`] takes effect without a restart.
@@ -100,7 +100,7 @@ pub const ADB_PLATFORM_SUPPORTED: bool = cfg!(feature = "adb-platform");
 pub async fn status(storage: &dyn flowr_storage::StorageBackend) -> Value {
     let (ns, name) = platform_db_resource().split_once('/').unwrap();
     let config = storage.resources().get(ns, name).await.ok().map(|r| r.config).unwrap_or(Value::Null);
-    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), default_platform_db_path()).await;
     let backend = if db.describe().starts_with("adb:") { "adb" } else { "lancedb" };
     json!({ "backend": backend, "describe": db.describe(), "adb_supported": ADB_PLATFORM_SUPPORTED, "config": config })
 }
@@ -140,8 +140,8 @@ pub async fn switch(storage: &dyn flowr_storage::StorageBackend, target: &Value)
         }
         other => return Err(format!("unknown backend {other:?} (adb or lancedb)")),
     }
-    let from = open_platform_db_config(&config, DEFAULT_PLATFORM_DB_PATH);
-    let to = open_platform_db_config(&next, DEFAULT_PLATFORM_DB_PATH);
+    let from = open_platform_db_config(&config, default_platform_db_path());
+    let to = open_platform_db_config(&next, default_platform_db_path());
     if from.describe() == to.describe() {
         return Err(format!("the platform database is already {}", to.describe()));
     }

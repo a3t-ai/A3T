@@ -485,7 +485,7 @@ async fn rewrite_everywhere(storage: &dyn StorageBackend, old: &str, new: &str, 
             return Err(format!("trigger {id}: {e}"));
         }
     }
-    let db = crate::platform_db::open_platform_db(storage, Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+    let db = crate::platform_db::open_platform_db(storage, Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::default_platform_db_path()).await;
     for table in db.list_tables().await.unwrap_or_default() {
         let Ok(batches) = db.query(&table, None, 100_000).await else { continue };
         for row in crate::handlers::call_lancedb::batches_to_json(&batches) {
@@ -659,7 +659,7 @@ fn default_llm_config(key: &str) -> Value {
 }
 const DEFAULT_LLM_KEYS: &[&str] = &["sec_a3t_openrouter", "sec_a3t_anthropic"];
 
-async fn default_llm(storage: &dyn StorageBackend, principal: &flowr_policy::Principal) -> std::result::Result<Value, String> {
+pub async fn default_llm(storage: &dyn StorageBackend, principal: &flowr_policy::Principal) -> std::result::Result<Value, String> {
     use flowr_policy::namespace::{namespace_guard, NsAccess};
     let (ns, name) = DEFAULT_LLM;
     let g = namespace_guard();

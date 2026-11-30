@@ -250,7 +250,7 @@ async fn shared_registry_storage(
     let flight = std::env::var("FLOWR_REGISTRY_ADB_FLIGHT").ok().filter(|f| !f.is_empty());
     let db = platform_db::open_platform_db_config(
         &serde_json::json!({ "backend": "adb", "url": url, "flight_url": flight }),
-        handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH,
+        handlers::call_lancedb::default_platform_db_path(),
     );
     let runtime = runtime_canvas();
     // A runtime keeps its trigger (and the subscription it acked) in ADB, under

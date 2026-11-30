@@ -23,6 +23,7 @@ set -euo pipefail
 #   ./deploy.sh ui-serve                           (re)start the dash.dev.a3t.io server
 #
 #   targets: flowr-ce  flowr-ee  adb  controller (the a3t-controller, flowr/crates/flowr-canvas)
+#            a3t (the public all-in-one image: FlowR EE + console + A3T's flows, ghcr.io/a3t-ai/a3t)
 #   default tag: YYYY-MM-DD-ce / YYYY-MM-DD-ee for FlowR, YYYY-MM-DD for ADB and the controller
 #
 # The A3T UI is not an image. dash.dev.a3t.io is the gateway (128.140.26.157)
@@ -87,6 +88,7 @@ repo_for() {
         flowr-ce|flowr-ee) echo "$REGISTRY/flowr" ;;
         adb)               echo "$REGISTRY/adb" ;;
         controller)        echo "$REGISTRY/a3t-controller" ;;
+        a3t)               echo "${A3T_IMAGE_REPO:-ghcr.io/a3t-ai/a3t}" ;;
         *) err "Unknown target: $1"; usage ;;
     esac
 }
@@ -96,6 +98,7 @@ default_tag() {
         flowr-ce) echo "$(date +%F)-ce" ;;
         flowr-ee) echo "$(date +%F)-ee" ;;
         adb|controller) date +%F ;;
+        a3t) echo "dev-$(date +%F)" ;;
     esac
 }
 
@@ -131,6 +134,17 @@ step_build() {
             (cd "$ADB_DIR" && CARGO_TARGET_DIR="$BUILD_DIR/target-adb" \
                 cargo build --profile "$profile" -p adb-cli)
             cp "$BUILD_DIR/target-adb/$out/adb" "$(binary_for adb)"
+            ;;
+        a3t)
+            # The FlowR EE binary, and the console built with no API pin (it calls
+            # the origin it is served from).
+            step_build flowr-ee
+            cp "$(binary_for flowr-ee)" "$(binary_for a3t)"
+            log "Building the console for the a3t image..."
+            (cd "$UI_DIR" && tar --exclude=./node_modules --exclude=./build --exclude='./build.prev-*' \
+                --exclude=./.svelte-kit --exclude='./.env*' -cf - .) | tar -xf - -C "$UI_BUILD_TREE"
+            (cd "$UI_BUILD_TREE" && rm -rf build && env -u VITE_API_URL node node_modules/vite/bin/vite.js build)
+            rm -rf "$BUILD_DIR/a3t-console" && cp -r "$UI_BUILD_TREE/build" "$BUILD_DIR/a3t-console"
             ;;
         controller)
             # Same workspace as FlowR EE, so it shares that target dir's deps.
@@ -172,6 +186,26 @@ step_image() {
             ba copy "$ctr" "$model" /models/bge-small-en-v1.5
             ba config --port 3000 --entrypoint '[]' \
                 --cmd '["adb", "serve-http", "--port", "3000"]' "$ctr"
+            ;;
+        a3t)
+            [ -f "$BUILD_DIR/a3t-console/index.html" ] || { err "No console build; run: $0 build a3t"; exit 1; }
+            ctr=$(ba from "$FLOWR_BASE")
+            ba copy "$ctr" "$(binary_for a3t)" /usr/local/bin/flowr
+            ba copy "$ctr" "$FLOWR_DIR/flowr/crates/flowr-server/config/flowr.yaml" /config/flowr.yaml
+            ba copy --chmod 755 "$ctr" "$FLOWR_DIR/deploy/a3t/entrypoint.sh" /usr/local/bin/a3t-entrypoint
+            ba copy "$ctr" "$BUILD_DIR/a3t-console" /opt/a3t/console
+            for ns in system a3t; do ba copy "$ctr" "$FLOWR_DIR/a3t/backend/flows/$ns" "/opt/a3t/flows/$ns"; done
+            ba config --user root --port 3002 --workingdir / \
+                --env CLAWDFLOW_DATA_DIR=/data/flowr --env A3T_DB_PATH=/data/a3t/a3t-platform.lance \
+                --env A3T_INSTALL_DIR=/opt/a3t/flows --env A3T_CONSOLE_DIR=/opt/a3t/console \
+                --env FLOWR_SECURITY_POLICY_HOOK=cedar --env MCP_RESOURCE_URI=http://localhost:3002 \
+                --env "RUST_LOG=info,lance=warn,datafusion=warn" \
+                --label org.opencontainers.image.source=https://github.com/a3t-ai/A3T \
+                --label org.opencontainers.image.licenses=Elastic-2.0 \
+                --label "org.opencontainers.image.description=A3T: build, govern and run AI agents (FlowR, console, flows)" \
+                --volume /data \
+                --entrypoint '["/usr/local/bin/a3t-entrypoint"]' \
+                --cmd '["--config", "/config/flowr.yaml", "--mode", "http", "--port", "3002"]' "$ctr"
             ;;
         controller)
             ctr=$(ba from "$ADB_BASE")

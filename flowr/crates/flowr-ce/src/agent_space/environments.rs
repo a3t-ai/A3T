@@ -36,7 +36,7 @@ fn defaults(project: &str) -> Vec<Value> {
 
 /// A project's environments: its rows, or the defaults when it has none.
 pub async fn of_project(s: &dyn StorageBackend, project: &str) -> Result<Vec<Value>, String> {
-    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(ENVIRONMENTS, Some(&schema), "create_if_not_exists").await?;
     let rows = query_platform_table(s, ENVIRONMENTS, Some(format!("project = {}", sql_quote(project))), 1000).await?;
@@ -99,7 +99,7 @@ async fn put_one(State(s): St, p: P, Path((project, name)): Path<(String, String
         let mut rows: Vec<Value> = all.into_iter().filter(|e| col(e, "name") != name).map(&stamp).collect();
         let row = stamp(row);
         rows.push(row.clone());
-        let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
         db.upsert(ENVIRONMENTS, &["project", "name"], &rows).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         ok(row)
     }.await)
@@ -115,7 +115,7 @@ async fn delete_one(State(s): St, p: P, Path((project, name)): Path<(String, Str
             allowed(&principal, flowr_policy::actions::DEPLOY_PROD, &project).await?;
         }
         let all = of_project(s, &project).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
         // The defaults become rows first, so removing one doesn't bring the others back.
         let keep: Vec<Value> = all.into_iter().filter(|e| col(e, "name") != name).collect();
         db.upsert(ENVIRONMENTS, &["project", "name"], &keep).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;

@@ -25,7 +25,7 @@ use serde_json::{json, Map, Value};
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, default_platform_db_path, platform_db_resource};
 use crate::platform_db::open_platform_db;
 
 pub const TABLE: &str = "org_audit_retention";
@@ -101,7 +101,7 @@ pub(crate) async fn set(s: &dyn StorageBackend, principal: &Principal, org: &str
         return crate::policy_changes::propose(s, principal, org, "settings", "retention", "", json!({ "retention_days": days, "legal_hold": hold }),
             &format!("decision log: keep {} days, legal hold {}", if days == 0 { "forever".to_string() } else { days.to_string() }, if hold { "on" } else { "off" })).await;
     }
-    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(TABLE, Some(&schema), "create_if_not_exists").await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let by = approved.map(str::to_string).unwrap_or_else(|| principal.id().to_string());

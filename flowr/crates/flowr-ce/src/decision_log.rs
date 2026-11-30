@@ -466,7 +466,7 @@ async fn anchor(s: &dyn StorageBackend, heads: &[(String, u64, String)]) {
     if heads.is_empty() {
         return;
     }
-    let db = crate::platform_db::open_platform_db(s, Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+    let db = crate::platform_db::open_platform_db(s, Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::default_platform_db_path()).await;
     let schema: serde_json::Map<String, Value> = ["chain", "seq", "hash", "at"].iter().map(|c| (c.to_string(), json!("string"))).collect();
     if let Err(e) = db.create_table(ANCHORS, Some(&schema), "create_if_not_exists").await {
         warn!(error = %e, "decision log: anchors table unavailable");

@@ -49,7 +49,7 @@ pub(crate) async fn history_of(s: &dyn StorageBackend, id: &str) -> Vec<Value> {
 
 /// Record a change; returns its version (`v<n>`, never reused).
 async fn note(s: &dyn StorageBackend, id: &str, action: &str, policy: &str, by: &str) -> Result<String, String> {
-    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
     let schema: Map<String, Value> = HISTORY_COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(HISTORY, Some(&schema), "create_if_not_exists").await?;
     let last = history_of(s, id).await.first().map(|r| col(r, "version").trim_start_matches('v').parse::<u64>().unwrap_or(0)).unwrap_or(0);
@@ -78,7 +78,7 @@ async fn agent_for(s: &dyn StorageBackend, principal: &Principal, id: &str, writ
 }
 
 async fn table(s: &dyn StorageBackend) -> Result<std::sync::Arc<dyn crate::platform_db::PlatformDb>, String> {
-    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(TABLE, Some(&schema), "create_if_not_exists").await?;
     Ok(db)

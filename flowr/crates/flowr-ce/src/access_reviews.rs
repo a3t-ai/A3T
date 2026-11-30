@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 use flowr_policy::Principal;
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, default_platform_db_path, platform_db_resource};
 use crate::platform_db::{open_platform_db, PlatformDb};
 
 pub const REVIEWS: &str = "access_reviews";
@@ -61,7 +61,7 @@ pub fn routes() -> Router<Arc<dyn StorageBackend>> {
 }
 
 async fn db(s: &dyn StorageBackend) -> Result<Arc<dyn PlatformDb>, String> {
-    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
     for (t, cols) in [(REVIEWS, &REVIEW_COLUMNS[..]), (ITEMS, &ITEM_COLUMNS[..])] {
         let schema: Map<String, Value> = cols.iter().map(|c| (c.to_string(), json!("string"))).collect();
         db.create_table(t, Some(&schema), "create_if_not_exists").await?;

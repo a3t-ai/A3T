@@ -12,6 +12,13 @@
 		     a3t_consent cookie shared with a3t.io and docs.a3t.io (domain .a3t.io). Inputs are masked. -->
 		<script>
 			(function () {
+				// Analytics are A3T's hosted service only: a console served anywhere else
+				// (a self-hosted install, localhost) loads no PostHog and asks nothing.
+				if (!/(^|\.)a3t\.io$/.test(location.hostname)) {
+					window.a3tCookieSettings = function () {};
+					window.a3tSetConsent = function () {};
+					return;
+				}
 				function loadPostHog() {
 					if (window.__posthogLoaded) return;
 					window.__posthogLoaded = true;

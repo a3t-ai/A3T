@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 
 use flowr_storage::StorageBackend;
 
-use crate::handlers::call_lancedb::{query_platform_table, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+use crate::handlers::call_lancedb::{query_platform_table, default_platform_db_path, platform_db_resource};
 use crate::platform_db::open_platform_db;
 
 pub const KEYS: &str = "agent_token_keys";
@@ -57,7 +57,7 @@ pub fn jwk() -> Value {
 /// At start: publish this process's public key.
 pub fn install(storage: Arc<dyn StorageBackend>) {
     tokio::spawn(async move {
-        let db = open_platform_db(storage.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+        let db = open_platform_db(storage.as_ref(), Some(platform_db_resource()), default_platform_db_path()).await;
         let schema: Map<String, Value> = ["kid", "jwk", "created_at"].iter().map(|c| (c.to_string(), json!("string"))).collect();
         for attempt in 0..10 {
             let ok = async {

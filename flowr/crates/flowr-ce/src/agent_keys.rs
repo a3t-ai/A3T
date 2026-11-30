@@ -25,7 +25,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::flowr_storage::StorageBackend;
-use crate::handlers::call_lancedb::{query_platform_table, sql_quote, DEFAULT_PLATFORM_DB_PATH, platform_db_resource};
+use crate::handlers::call_lancedb::{query_platform_table, sql_quote, default_platform_db_path, platform_db_resource};
 use crate::platform_db::open_platform_db;
 
 pub const TABLE: &str = "agent_keys";
@@ -84,7 +84,7 @@ fn col(row: &Value, k: &str) -> String {
 }
 
 async fn ensure_table(storage: &dyn StorageBackend) -> Result<(), String> {
-    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), default_platform_db_path()).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     db.create_table(TABLE, Some(&schema), "create_if_not_exists").await?;
     // ID-5: a table made before keys expired gains the columns; its keys get
@@ -168,7 +168,7 @@ pub async fn verify(token: &str) -> Result<(flowr_policy::Principal, KeyScope), 
         let storage = Arc::clone(storage);
         let id = scope.key_id.clone();
         tokio::spawn(async move {
-            let db = open_platform_db(storage.as_ref(), Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+            let db = open_platform_db(storage.as_ref(), Some(platform_db_resource()), default_platform_db_path()).await;
             let mut v = Map::new();
             v.insert("last_used_at".into(), json!(now.to_rfc3339()));
             if let Err(e) = db.update(TABLE, &format!("id = {}", sql_quote(&id)), &v).await {
@@ -213,7 +213,7 @@ pub async fn create_for(storage: &dyn StorageBackend, agent: &Value, name: &str,
         "created_by": by, "created_at": now, "last_used_at": "", "revoked_at": "",
         "expires_at": (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339(), "rotated_from": rotated_from,
     });
-    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), default_platform_db_path()).await;
     db.insert(TABLE, &[row.clone()]).await?;
     let mut out = row;
     if let Some(m) = out.as_object_mut() {
@@ -243,7 +243,7 @@ pub async fn rotate(storage: &dyn StorageBackend, agent: &Value, key_id: &str, b
         Ok(t) if t.with_timezone(&chrono::Utc) < grace => t.with_timezone(&chrono::Utc),
         _ => grace,
     };
-    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), default_platform_db_path()).await;
     let mut v = Map::new();
     v.insert("expires_at".into(), json!(ends.to_rfc3339()));
     db.update(TABLE, &filter, &v).await?;
@@ -257,7 +257,7 @@ pub async fn revoke(storage: &dyn StorageBackend, agent_id: &str, key_id: &str) 
     if query_platform_table(storage, TABLE, Some(filter.clone()), 1).await?.is_empty() {
         return Ok(false);
     }
-    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), default_platform_db_path()).await;
     let mut v = Map::new();
     v.insert("revoked_at".into(), json!(chrono::Utc::now().to_rfc3339()));
     db.update(TABLE, &filter, &v).await?;

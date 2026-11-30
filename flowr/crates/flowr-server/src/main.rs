@@ -23,6 +23,8 @@ mod org_idp;
 mod directory;
 mod people;
 mod config;
+mod console;
+mod first_start;
 
 use flowr_ce::flowr_storage::StorageBackend;
 
@@ -60,6 +62,9 @@ async fn main() -> anyhow::Result<()> {
     // MCP URLs on this port are FlowR itself (served in-process).
     flowr_mcp_core::set_self_port(port);
     let config_path = get_arg(&args, "--config").unwrap_or_else(|| "config/flowr.yaml".to_string());
+
+    // A self-contained install makes its own keys (kept in the data directory).
+    first_start::own_keys(&std::env::var("CLAWDFLOW_DATA_DIR").unwrap_or_else(|_| ".clawdflow".to_string()));
 
     // Load config
     let mut flowr_config = FlowrConfig::load(&config_path);
@@ -243,6 +248,8 @@ async fn main() -> anyhow::Result<()> {
     match mode.as_str() {
         "http" | "sse" => {
             restore_triggers(&storage).await;
+            // A3T installs itself on first start (A3T_INSTALL_DIR).
+            first_start::spawn(storage.clone(), flowr_config.a3t.db_path.clone());
 
             // Clone storage for the EE policy-admin endpoints (reload re-reads the
             // registry) before `build_ce_router` moves it.
@@ -480,6 +487,10 @@ async fn main() -> anyhow::Result<()> {
                 .allow_credentials(true);
 
             router = router.layer(cors);
+            // The console at / (A3T_CONSOLE_DIR): one origin for the console and the API.
+            if console::enabled() {
+                router = router.layer(middleware::from_fn(console::serve));
+            }
 
             flowr_ce::serve_on(router, &bind, port).await?;
         }

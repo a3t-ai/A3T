@@ -452,7 +452,7 @@ async fn run(s: &dyn StorageBackend, principal: &Principal, scope: Scope, b: &Va
     ] {
         row.insert(k.into(), json!(v));
     }
-    let db = open_platform_db(s, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(s, Some(platform_db_resource()), default_platform_db_path()).await;
     let schema: Map<String, Value> = COLUMNS.iter().map(|c| (c.to_string(), json!("string"))).collect();
     let saved = match db.create_table(TABLE, Some(&schema), "create_if_not_exists").await {
         Ok(_) => db.insert(TABLE, &[Value::Object(row)]).await.map(|_| ()),

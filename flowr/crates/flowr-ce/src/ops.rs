@@ -512,7 +512,7 @@ async fn agent_status(storage: &dyn StorageBackend, d: &Deployment, status: &str
         return;
     }
     let db = crate::platform_db::open_platform_db(storage, Some(crate::handlers::call_lancedb::platform_db_resource()),
-        crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+        crate::handlers::call_lancedb::default_platform_db_path()).await;
     let mut v = serde_json::Map::new();
     v.insert("status".into(), json!(status));
     v.insert("updated_at".into(), json!(Utc::now().to_rfc3339()));
@@ -1497,7 +1497,7 @@ pub fn start_host_heartbeat(storage: Arc<dyn StorageBackend>) {
                     tracing::debug!(error = %e, "host heartbeat not written");
                 }
             } else {
-                let db = crate::platform_db::open_platform_db(storage.as_ref(), Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::DEFAULT_PLATFORM_DB_PATH).await;
+                let db = crate::platform_db::open_platform_db(storage.as_ref(), Some(crate::handlers::call_lancedb::platform_db_resource()), crate::handlers::call_lancedb::default_platform_db_path()).await;
                 let schema: serde_json::Map<String, Value> = ["host", "at", "metrics"].iter().map(|c| (c.to_string(), json!("string"))).collect();
                 let _ = db.create_table(HOSTS_TABLE, Some(&schema), "create_if_not_exists").await;
                 let row = json!({ "host": host, "at": at, "metrics": metrics });

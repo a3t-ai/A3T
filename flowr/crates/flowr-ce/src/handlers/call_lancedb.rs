@@ -20,6 +20,13 @@ use crate::platform_db::{open_platform_db, PlatformDb};
 
 /// Where A3T's platform database lives when nothing says otherwise.
 pub const DEFAULT_PLATFORM_DB_PATH: &str = "/data/flowr/a3t-platform.lance";
+
+/// Where the embedded platform database is when `a3t/db_a3t_platform` doesn't
+/// say: `A3T_DB_PATH` (the same setting sign-in reads), else the default path.
+pub fn default_platform_db_path() -> &'static str {
+    static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    P.get_or_init(|| std::env::var("A3T_DB_PATH").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| DEFAULT_PLATFORM_DB_PATH.to_string()))
+}
 /// The resource that names it.
 /// The resource of the A3T platform database (`a3t/db_a3t_platform`, a3t/NAMING.md).
 /// `A3T_PLATFORM_DB_RESOURCE` names another one: used while a cluster moves its
@@ -198,8 +205,8 @@ impl TaskHandler for LanceDbHandler {
 async fn platform_db_for(ctx: &ExecutionContext, resource: Option<&str>) -> std::sync::Arc<dyn PlatformDb> {
     let resource = resource.unwrap_or(platform_db_resource());
     match ctx.storage.as_ref().and_then(|s| s.downcast_ref::<std::sync::Arc<dyn flowr_storage::StorageBackend>>()) {
-        Some(storage) => open_platform_db(storage.as_ref(), Some(resource), DEFAULT_PLATFORM_DB_PATH).await,
-        None => std::sync::Arc::new(crate::platform_db::LanceDbPlatform::new(DEFAULT_PLATFORM_DB_PATH)),
+        Some(storage) => open_platform_db(storage.as_ref(), Some(resource), default_platform_db_path()).await,
+        None => std::sync::Arc::new(crate::platform_db::LanceDbPlatform::new(default_platform_db_path())),
     }
 }
 
@@ -242,7 +249,7 @@ pub async fn query_platform_table(
     filter: Option<String>,
     limit: usize,
 ) -> std::result::Result<Vec<Value>, String> {
-    let db = open_platform_db(storage, Some(platform_db_resource()), DEFAULT_PLATFORM_DB_PATH).await;
+    let db = open_platform_db(storage, Some(platform_db_resource()), default_platform_db_path()).await;
     // A table that has never been written is "no rows", not an error — the
     // console shows an empty list in that case rather than failing.
     if !db.list_tables().await?.contains(&table.to_string()) {
