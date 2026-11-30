@@ -7,7 +7,7 @@
   type_ref: agent
   description: "A3T platform chat agent — session mode with memory and tools"
   config:
-    llm: claude-cli-max
+    llm: a3t/llm_a3t_default
     memory: agent-memory
     mode: session
     agent_id: a3t-chat

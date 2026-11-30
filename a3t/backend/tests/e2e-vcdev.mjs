@@ -8,13 +8,13 @@
  *   4. its config changes through the control-plane agent (tool_a3t_agent_update);
  *   5. its figures and memory read back (tool_a3t_agent_turns, tool_a3t_agent_memory).
  *
- *   A3T_TOKEN_FILE=<file with a console token> node a3t/backend/tests/e2e-vcdev.mjs [--url https://console.dev.a3t.io] [--llm a3t/llm_a3t_claude_cli_max] [--keep]
+ *   A3T_TOKEN_FILE=<file with a console token> node a3t/backend/tests/e2e-vcdev.mjs [--url https://console.dev.a3t.io] [--llm a3t/llm_a3t_default] [--keep]
  * The token is read from the file and never printed. --keep leaves the agent for a look in the UI.
  */
 import { readFileSync } from 'node:fs';
 const arg = k => { const i = process.argv.indexOf(`--${k}`); return i < 0 ? undefined : process.argv[i + 1]; };
 const URL_ = (arg('url') ?? 'https://console.dev.a3t.io').replace(/\/$/, '');
-const LLM = arg('llm') ?? 'a3t/llm_a3t_claude_cli_max';
+const LLM = arg('llm') ?? 'a3t/llm_a3t_default';
 const KEEP = process.argv.includes('--keep');
 const T = readFileSync(process.env.A3T_TOKEN_FILE, 'utf8').trim();
 let failures = 0;

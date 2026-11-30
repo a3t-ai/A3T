@@ -2,7 +2,7 @@ document:
   dsl: 1.0.3
   namespace: a3t
   name: flow_a3t_onboarding
-  version: 1.3.5
+  version: 1.4.0
   title: Onboarding
   metadata:
     description: >
@@ -322,7 +322,7 @@ do:
 - demo-specs:
     set:
       _specs: >-
-        ${ ("a3t/llm_a3t_claude_cli_max") as $llm | $context._nsu as $u | $context._ns as $n | [
+        ${ ("a3t/llm_a3t_default") as $llm | $context._nsu as $u | $context._ns as $n | [
           { fn: "helpdesk", from: { kind: "template", id: "tmpl_a3t_agent" }, mode: "template",
             values: { target: "a3t/tmpl_a3t_agent", llm_resource: $llm,
               system_prompt: "You are Helpdesk, the demo agent of a new A3T user. You answer customer questions for a small online shop (Acme Shop): orders, refunds, products and delivery. Use what you remember about the shop. Be brief and friendly, and remember what a customer tells you. If asked about A3T itself, say you are an agent running on A3T and that the person who made you can change your instructions in the console under Agents." } },

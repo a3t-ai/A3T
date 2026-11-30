@@ -182,7 +182,7 @@
   let newAgent = $state({
     name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
     mode: 'session', target: '', ep_path: '',
-    llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [] as string[], enabled_tools: null as string[] | null,
+    llm: 'a3t/llm_a3t_default', mcp_servers: [] as string[], enabled_tools: null as string[] | null,
     system_prompt: '', temperature: 0.2,
   });
   /// The instructions were written by hand: a template or name change no longer refills them.
@@ -194,7 +194,7 @@
     selected = '';
     newAgent = {
       name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0',
-      mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null,
+      mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_default', mcp_servers: [], enabled_tools: null,
       system_prompt: '', temperature: 0.2,
     };
     promptEdited = false;
@@ -380,7 +380,7 @@
         await loadTriggerOptions();
       }
       creatingNew = false;
-      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], enabled_tools: null, system_prompt: '', temperature: 0.2 };
+      newAgent = { name: '', namespace: newNamespace(), template_id: '', template_version: '1.0.0', mode: 'session', target: '', ep_path: '', llm: 'a3t/llm_a3t_default', mcp_servers: [], enabled_tools: null, system_prompt: '', temperature: 0.2 };
       promptEdited = false;
       await loadAgents();
       keepNewKey(res.data);
@@ -552,7 +552,7 @@
     const tpl = agentTemplate?.spec_yaml ? templateConfig(agentTemplate.spec_yaml) : {};
     const rb = parseJson(agent.resource_bindings) || {};
     const vars = parseJson(agent.variables) || {};
-    let llm = rb.llm || vars.llm_resource || tpl.llm_resource || 'a3t/llm_a3t_claude_cli_max';
+    let llm = rb.llm || vars.llm_resource || tpl.llm_resource || 'a3t/llm_a3t_default';
     if (llm && !String(llm).includes('/')) llm = `a3t/${llm}`;
     const mcpRaw = vars.mcp_servers ?? tpl.mcp_servers ?? [];
     const mcp = (Array.isArray(mcpRaw) ? mcpRaw : String(mcpRaw).split(',').map(s => s.trim()).filter(Boolean))

@@ -5,7 +5,7 @@
 
 const KINDS = ['flow', 'tmpl', 'agent', 'trg', 'llm', 'db', 'mcp', 'sec', 'cnv', 'rt', 'pol', 'tool'];
 
-/// `tmpl_a3t_agent` in `a3t` → "Agent"; `llm_a3t_claude_cli_max` → "Claude cli max";
+/// `tmpl_a3t_agent` in `a3t` → "Agent"; `llm_a3t_default` → "Default";
 /// a name outside the convention ("Austra", "prod-ha") → "Austra", "Prod ha".
 export function humanizeId(id: string, namespace?: string): string {
   let s = (id ?? '').split('/').pop() ?? '';

@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: flow_a3t_agent_tests
-  version: '1.0.0'
+  version: '1.1.0'
   title: Agent test sets
   metadata:
     description: >
@@ -266,7 +266,7 @@ do:
                  _tv: (($r.template_id // "") + "@" + ($r.template_version // "")),
                  _llm: ((($r.resource_bindings // "{}") | try fromjson catch {} | .llm)
                         // (($r.variables // "{}") | try fromjson catch {} | .llm_resource)
-                        // "a3t/llm_a3t_claude_cli_max"),
+                        // "a3t/llm_a3t_default"),
                  _version: "" } }
   # The version it answers as: every save of its settings is one (agent_versions).
   - run_version:

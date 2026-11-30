@@ -54,8 +54,8 @@ const hooks = {
 };
 let t = await tool('agent_a3t_agents', 'tool_a3t_agent_create', { org_id: 'org-default', id, name: id, project: 'default',
   from: { kind: 'template', id: 'tmpl_a3t_agent' }, agent_mode: 'persistent',
-  values: { system_prompt: 'You are a test agent. Answer in one short sentence.', llm_resource: 'a3t/llm_a3t_claude_cli_max', mcp_servers: ['a3t/mcp_a3t_agent_flows'], target: 'a3t/tmpl_a3t_agent', hooks },
-  resource_bindings: { llm: 'a3t/llm_a3t_claude_cli_max' } });
+  values: { system_prompt: 'You are a test agent. Answer in one short sentence.', llm_resource: 'a3t/llm_a3t_default', mcp_servers: ['a3t/mcp_a3t_agent_flows'], target: 'a3t/tmpl_a3t_agent', hooks },
+  resource_bindings: { llm: 'a3t/llm_a3t_default' } });
 check(`agent ${id} with hooks at ${Object.keys(hooks).join(', ')}`, t.status === 200 && !!t.body?.output?.key?.key, JSON.stringify(t.body).slice(0, 300));
 const KEY = t.body?.output?.key?.key;
 const chat = async (message, session) => {

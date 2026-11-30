@@ -4,5 +4,5 @@ description: Acme runs on its approved model only.
 applies_to: { org: true }
 rules:
   - cannot: [models.use]
-    on: { models: { not_in: [a3t/claude-cli-max] } }
-    reason: Acme uses only its approved model (a3t/claude-cli-max).
+    on: { models: { not_in: [a3t/llm_a3t_default] } }
+    reason: Acme uses only its approved model (a3t/llm_a3t_default).

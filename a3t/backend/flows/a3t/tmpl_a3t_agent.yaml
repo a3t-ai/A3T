@@ -2,7 +2,7 @@ document:
   dsl: '1.0.3'
   namespace: a3t
   name: tmpl_a3t_agent
-  version: '4.8.3'
+  version: '4.9.0'
   title: Chat agent
   metadata:
     description: >
@@ -66,7 +66,7 @@ do:
                     input:
                       error: '${ $context.error }'
                       flow: a3t/tmpl_a3t_agent
-                      version: 4.8.3
+                      version: 4.9.0
                       run_id: '${ (($workflow // {}).id // "") | tostring }'
                       principal: '${ (($context._principal // {}).user // "") | tostring }'
                       step: load_agent
@@ -126,7 +126,7 @@ do:
              then ($context._vars.enabled_tools + (if (($context._in.ui_context // {}) | (.text // .draft_text)) != null then ["propose_edit"] else [] end))
              else null end }
         # An empty name is no name (a form once saved llm: "" — UAT R1).
-        _own_llm: '${ if $context._row != null then ([$context._rb.llm, $context._vars.llm_resource] | map(select(type == "string" and . != "")) | .[0] // "a3t/llm_a3t_claude_cli_max") else null end }'
+        _own_llm: '${ if $context._row != null then ([$context._rb.llm, $context._vars.llm_resource] | map(select(type == "string" and . != "")) | .[0] // "a3t/llm_a3t_default") else null end }'
       export:
         as: '${ $context + . }'
 
@@ -191,7 +191,7 @@ do:
         _cfg: >-
           ${ {
               system_prompt: ($context._prompt + $context._ui_rules),
-              llm_resource: ($context._own_llm // $context._in.llm_resource // "a3t/llm_a3t_claude_cli_max"),
+              llm_resource: ($context._own_llm // $context._in.llm_resource // "a3t/llm_a3t_default"),
               mcp_servers: ($context._in.mcp_servers // $context._max_mcp // ["a3t/mcp_a3t_agent_flows"]),
               # Agents answer at 0.2 unless they say otherwise (UAT J6); the assistant at 0.4.
               temperature: ($context._vars.temperature // (if $context._row != null then 0.2 else 0.4 end)),

@@ -261,7 +261,7 @@
     }
 
     // Post the message to the selected target's endpoint:
-    //  - claude-cli-max (platform): the built-in LLM via a3t/tmpl_a3t_agent
+    //  - llm_a3t_default (platform): the default model via a3t/tmpl_a3t_agent
     //  - an agent: POST to its endpoint (EP), resolved from its trigger → ep_path → default
     // Post to the selected agent's endpoint (EP). The agent's bound LLM (resource_bindings.llm)
     // is forwarded as llm_resource, which tmpl_a3t_agent applies to the reasoning loop.

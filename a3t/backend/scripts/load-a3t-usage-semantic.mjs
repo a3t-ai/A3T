@@ -33,7 +33,7 @@ const URL_ = (args.url ?? 'https://console.dev.a3t.io').replace(/\/$/, '');
 const FACTS = [
   // Agents and what they run on
   ['agent_a3t_assistant', 'runs template', 'tmpl_a3t_agent', 1, 'agent_configs'],
-  ['agent_a3t_assistant', 'uses model', 'claude-cli-max', 1, 'agent_configs'],
+  ['agent_a3t_assistant', 'uses model', 'llm_a3t_default', 1, 'agent_configs'],
   ['agent_a3t_assistant', 'answers in', 'A3T console chat', 0.95, 'turn log'],
   ['agent_a3t_assistant', 'reads', 'system-knowledge', 1, 'engine config'],
   ['agent_a3t_assistant', 'calls tool', 'tool_a3t_agent_list', 0.9, 'turn log'],
@@ -88,7 +88,7 @@ const FACTS = [
   ['org-default', 'owns', 'invoice-checker', 1, 'projects'],
   ['org-default', 'owns', 'sales-researcher', 1, 'projects'],
   ['org-default', 'stores memory on', 'a3t/db_a3t_adb', 1, 'resources'],
-  ['claude-cli-max', 'is a', 'model resource', 1, 'resources'],
+  ['llm_a3t_default', 'is a', 'model resource', 1, 'resources'],
   ['claude-sonnet', 'is a', 'model resource', 1, 'resources'],
   ['claude-opus', 'is a', 'model resource', 1, 'resources'],
   ['claude-haiku', 'is a', 'model resource', 1, 'resources'],
@@ -99,7 +99,7 @@ const BOTS = ['support-bot', 'sales-researcher', 'invoice-checker'];
 const SPACES = ['system-knowledge', 'finance-docs', 'a3t-usage'];
 const PLATFORM = ['ADB', 'FlowR', 'Lance', 'Raft', 'AQL', 'MCP', 'A3T console', 'VS Code + Claude'];
 const kind = n => n.startsWith('agent_') || BOTS.includes(n) ? 'Agent' : n.startsWith('tmpl_') ? 'Template' : n.startsWith('tool_') ? 'Tool'
-  : n.startsWith('flow_') ? 'Flow' : n.startsWith('claude-') ? 'Model' : SPACES.includes(n) ? 'Space' : / memory$/.test(n) ? 'Memory'
+  : n.startsWith('flow_') ? 'Flow' : (n.startsWith('claude-') || n.startsWith('llm_')) ? 'Model' : SPACES.includes(n) ? 'Space' : / memory$/.test(n) ? 'Memory'
   : n.startsWith('org-') ? 'Org' : PLATFORM.includes(n) ? 'Platform' : n.includes('/') ? 'Resource' : 'Concept';
 
 const q = s => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`;

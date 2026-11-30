@@ -23,6 +23,12 @@
 //!
 //! The target must be empty. Execution history stays under the old name.
 //!
+//! `default_llm` makes the model agents get when none is chosen,
+//! `a3t/llm_a3t_default`, from the key the installation has: `a3t/sec_a3t_openrouter`
+//! (OpenRouter, Claude Sonnet) or else `a3t/sec_a3t_anthropic` (the Anthropic API).
+//! One already there is left as it is (an admin may have pointed it at another
+//! model; A3T EE points it at its Claude wrapper). No key: an error naming both.
+//!
 //! `seed` fills a project from a template project (only those in [`SEEDS`]): every
 //! flow, resource and trigger is copied, with the template's name in both forms
 //! (`a3t-onboarding`, `a3t_onboarding`) replaced by the project's, in item names
@@ -631,6 +637,51 @@ async fn seed_project(storage: &dyn StorageBackend, principal: &flowr_policy::Pr
     Ok(json!({ "from": from, "to": to, "added": added, "kept": kept }))
 }
 
+/// The model agents get when none is chosen (A3T's flows and console name it).
+pub const DEFAULT_LLM: (&str, &str) = ("a3t", "llm_a3t_default");
+
+/// The keys `default_llm` looks for, in order, and the resource each one makes.
+fn default_llm_config(key: &str) -> Value {
+    match key {
+        "sec_a3t_anthropic" => json!({
+            "api_url": "https://api.anthropic.com/v1",
+            "model": "claude-sonnet-5-5",
+            "api_key_ref": "a3t/sec_a3t_anthropic",
+            "max_tokens": 8192, "temperature": 0.7,
+        }),
+        _ => json!({
+            "api_url": "https://openrouter.ai/api/v1",
+            "model": "anthropic/claude-sonnet-5.5",
+            "api_key_ref": format!("a3t/{key}"),
+            "max_tokens": 8192, "temperature": 0.7,
+        }),
+    }
+}
+const DEFAULT_LLM_KEYS: &[&str] = &["sec_a3t_openrouter", "sec_a3t_anthropic"];
+
+async fn default_llm(storage: &dyn StorageBackend, principal: &flowr_policy::Principal) -> std::result::Result<Value, String> {
+    use flowr_policy::namespace::{namespace_guard, NsAccess};
+    let (ns, name) = DEFAULT_LLM;
+    let g = namespace_guard();
+    if g.enforcing() && g.access(principal, ns).await < NsAccess::Write {
+        return Err(format!("making {ns}/{name} needs write access to '{ns}'"));
+    }
+    if let Ok(r) = storage.resources().get(ns, name).await {
+        return Ok(json!({ "llm": format!("{ns}/{name}"), "kept": true, "model": r.config.get("model") }));
+    }
+    for key in DEFAULT_LLM_KEYS {
+        if storage.resources().get(ns, key).await.is_ok() {
+            let config = default_llm_config(key);
+            let mut r = Resource::new(name.to_string(), "openai".to_string(), config.clone()).with_namespace(ns);
+            r.description = Some(format!("The model agents get when none is chosen (key {ns}/{key})"));
+            storage.resources().create(r).await.map_err(|e| e.to_string())?;
+            info!(key, "default model made");
+            return Ok(json!({ "llm": format!("{ns}/{name}"), "created": true, "key": format!("{ns}/{key}"), "model": config["model"] }));
+        }
+    }
+    Err(format!("no model key: add the secret {ns}/sec_a3t_openrouter (OpenRouter) or {ns}/sec_a3t_anthropic (Anthropic), then run this again"))
+}
+
 #[async_trait]
 impl TaskHandler for RegistryHandler {
     fn task_type(&self) -> &str {
@@ -726,6 +777,13 @@ impl TaskHandler for RegistryHandler {
                         Err(RuntimeError::task_failed(&task.name, format!("its memory was not carried: {why}")))
                     }
                 }
+            }
+            "default_llm" => {
+                let store = storage(ctx)?;
+                default_llm(store.as_ref(), &ctx.principal)
+                    .await
+                    .map(TaskResult::new)
+                    .map_err(|e| RuntimeError::task_failed(&task.name, e))
             }
             "seed" => {
                 let store = storage(ctx)?;
@@ -904,6 +962,16 @@ mod tests {
         assert_eq!(r["name"], "trg_ann_demo_daily");
         assert_eq!(r["targets"][0]["namespace"], "ann-demo");
         assert_eq!(r["targets"][0]["name"], "flow_ann_demo_hello");
+    }
+    #[test]
+    fn the_default_model_follows_the_key() {
+        let o = super::default_llm_config("sec_a3t_openrouter");
+        assert_eq!(o["api_url"], "https://openrouter.ai/api/v1");
+        assert_eq!(o["api_key_ref"], "a3t/sec_a3t_openrouter");
+        let a = super::default_llm_config("sec_a3t_anthropic");
+        assert_eq!(a["api_url"], "https://api.anthropic.com/v1");
+        assert_eq!(a["api_key_ref"], "a3t/sec_a3t_anthropic");
+        assert_eq!(super::DEFAULT_LLM_KEYS[0], "sec_a3t_openrouter", "OpenRouter first");
     }
     use super::rewrite_refs;
 

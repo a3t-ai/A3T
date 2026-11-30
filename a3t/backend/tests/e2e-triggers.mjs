@@ -91,8 +91,8 @@ check(`  a failing mapping is reported (${w.status}) and runs nothing`, w.status
 const agentId = `agt-trg-${run}`;
 r = await tool('agent_a3t_agents', 'tool_a3t_agent_create', { org_id: 'org-default', id: agentId, name: `trg${run}`, project: 'default',
   from: { kind: 'template', id: 'tmpl_a3t_agent' }, agent_mode: 'persistent',
-  values: { system_prompt: 'You are a test agent. Reply with the order number you are given and nothing else.', llm_resource: 'a3t/llm_a3t_claude_cli_max', mcp_servers: [], target: 'a3t/tmpl_a3t_agent' },
-  resource_bindings: { llm: 'a3t/llm_a3t_claude_cli_max' } });
+  values: { system_prompt: 'You are a test agent. Reply with the order number you are given and nothing else.', llm_resource: 'a3t/llm_a3t_default', mcp_servers: [], target: 'a3t/tmpl_a3t_agent' },
+  resource_bindings: { llm: 'a3t/llm_a3t_default' } });
 check(`agent ${agentId}`, r.status === 200, JSON.stringify(r.body).slice(0, 200)); created.agents.push(agentId);
 const apath = `/e2e/${run}/agent`;
 r = await mcp('create_trigger', { name: `e2e-agent-${run}`, namespace: 'default', enabled: true, config: { type: 'webhook', path: apath, method: 'POST' },
