@@ -25,7 +25,7 @@ const rest = async (method, path, body) => {
   return { status: r.status, body: j };
 };
 const tool = (agent, name, args) => rest('POST', `/agents/${agent}/tools/${name}`, args);
-const id = `agt-e2e-${Date.now().toString(36)}`;
+const name = `agt-e2e-${Date.now().toString(36)}`;
 
 // 1. The A3T agents.
 for (const a of ['agent_a3t_agents', 'agent_a3t_templates', 'agent_a3t_projects', 'agent_a3t_resources', 'agent_a3t_runtime', 'agent_a3t_governance', 'agent_a3t_knowledge']) {
@@ -36,11 +36,13 @@ let t = await tool('agent_a3t_templates', 'tool_a3t_template_list', { org_id: 'o
 check('A3T UI data: templates through agent_a3t_templates', t.status === 200 && Array.isArray(t.body?.output) && t.body.output.some(x => x.id === 'tmpl_a3t_agent'), JSON.stringify(t.body).slice(0, 300));
 
 // 2. Create.
-t = await tool('agent_a3t_agents', 'tool_a3t_agent_create', { org_id: 'org-default', id, name: id, project: 'default',
+t = await tool('agent_a3t_agents', 'tool_a3t_agent_create', { org_id: 'org-default', id: name, name, project: 'default',
   from: { kind: 'template', id: 'tmpl_a3t_agent' }, agent_mode: 'persistent',
   values: { system_prompt: 'You are the e2e test agent. Answer in one short sentence.', llm_resource: LLM, mcp_servers: [], target: 'a3t/tmpl_a3t_agent' },
   resource_bindings: { llm: LLM } });
-check(`create: ${id} made by tool_a3t_agent_create`, t.status === 200 && t.body?.output?.agent?.id === id, JSON.stringify(t.body).slice(0, 300));
+// Its id follows the naming convention: agent_<project>_<name>.
+const id = t.body?.output?.agent?.id ?? name;
+check(`create: ${id} made by tool_a3t_agent_create`, t.status === 200 && id === `agent_default_${name.replace(/-/g, '_')}`, JSON.stringify(t.body).slice(0, 300));
 console.log(`  control plane: ${URL_}/agents/${id}   data plane: ${URL_}/chat  (session ${id}:<session>)`);
 const vs = await rest('GET', `/agents/${id}/versions`);
 check('  it has its memory space: versions answer', vs.status === 200 && Array.isArray(vs.body?.versions), JSON.stringify(vs).slice(0, 300));
